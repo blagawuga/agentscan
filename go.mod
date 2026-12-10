@@ -1,3 +1,3 @@
-module github.com/wugatools/agentscan
+module github.com/blagawuga/agentscan
 
 go 1.27

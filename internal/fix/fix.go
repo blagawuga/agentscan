@@ -15,9 +15,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/wugatools/agentscan/internal/gitcheck"
-	"github.com/wugatools/agentscan/internal/redact"
-	"github.com/wugatools/agentscan/internal/scan"
+	"github.com/blagawuga/agentscan/internal/gitcheck"
+	"github.com/blagawuga/agentscan/internal/redact"
+	"github.com/blagawuga/agentscan/internal/scan"
 )
 
 // Placeholder replaces a raw secret inside a rewritten permission rule.

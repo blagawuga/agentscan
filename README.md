@@ -58,7 +58,7 @@ AGENTS.md                     .windsurf/mcp.json
 git clone https://github.com/blagawuga/agentscan && cd agentscan
 make build            # -> ./bin/agentscan
 # or, to put it on your PATH:
-go install github.com/wugatools/agentscan/cmd/agentscan@latest
+go install github.com/blagawuga/agentscan/cmd/agentscan@latest
 ```
 
 Requires Go 1.27+. No runtime dependencies, no network calls, no telemetry.

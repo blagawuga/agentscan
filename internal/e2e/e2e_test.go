@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/wugatools/agentscan/internal/fixture"
-	"github.com/wugatools/agentscan/internal/scan"
+	"github.com/blagawuga/agentscan/internal/fixture"
+	"github.com/blagawuga/agentscan/internal/scan"
 )
 
 // ---- fixture materialization -------------------------------------------------

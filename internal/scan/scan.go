@@ -10,9 +10,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/wugatools/agentscan/internal/gitcheck"
-	"github.com/wugatools/agentscan/internal/patterns"
-	"github.com/wugatools/agentscan/internal/redact"
+	"github.com/blagawuga/agentscan/internal/gitcheck"
+	"github.com/blagawuga/agentscan/internal/patterns"
+	"github.com/blagawuga/agentscan/internal/redact"
 )
 
 // TargetFiles are the agent-config surfaces agentscan knows about, relative to

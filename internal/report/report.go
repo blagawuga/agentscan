@@ -7,7 +7,7 @@ import (
 	"io"
 	"strings"
 
-	"github.com/wugatools/agentscan/internal/scan"
+	"github.com/blagawuga/agentscan/internal/scan"
 )
 
 // Options controls rendering.

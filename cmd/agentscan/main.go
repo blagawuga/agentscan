@@ -15,9 +15,9 @@ import (
 	"os"
 	"strings"
 
-	"github.com/wugatools/agentscan/internal/fix"
-	"github.com/wugatools/agentscan/internal/report"
-	"github.com/wugatools/agentscan/internal/scan"
+	"github.com/blagawuga/agentscan/internal/fix"
+	"github.com/blagawuga/agentscan/internal/report"
+	"github.com/blagawuga/agentscan/internal/scan"
 )
 
 const version = "0.1.0"

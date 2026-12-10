@@ -11,7 +11,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/wugatools/agentscan/internal/fixture"
+	"github.com/blagawuga/agentscan/internal/fixture"
 )
 
 func main() {
