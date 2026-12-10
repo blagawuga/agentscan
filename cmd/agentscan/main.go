@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
+	"runtime/debug"
 	"strings"
 
 	"github.com/blagawuga/agentscan/internal/fix"
@@ -20,9 +22,40 @@ import (
 	"github.com/blagawuga/agentscan/internal/scan"
 )
 
+// version is set at build time by goreleaser via -ldflags "-X main.version=...".
+// `go install pkg@version` applies no ldflags, so it always saw the hardcoded
+// default. resolveVersion prefers the module version the go tool records in the
+// build info, which is correct for both paths.
 var version = "0.1.0"
 
+// cleanSemver matches a bare version like "v0.1.3" or "0.1.3". Builds stamped by
+// the local VCS produce values such as "0.1.3+dirty" or "0.1.3-4-gabc123", which
+// are not release versions and must not be displayed.
+var cleanSemver = regexp.MustCompile(`^v?(\d+\.\d+\.\d+)$`)
+
+// pickVersion chooses what `--version` should print.
+//
+// ldflags is authoritative when goreleaser stamped it. `go install pkg@vX.Y.Z`
+// stamps nothing, but the go tool records the module version in the build info,
+// so a clean semver there is more truthful than the hardcoded default. Anything
+// else (empty, "(devel)", "+dirty") falls back to the ldflags value.
+func pickVersion(ldflags, moduleVersion string) string {
+	if m := cleanSemver.FindStringSubmatch(moduleVersion); m != nil {
+		return m[1]
+	}
+	return ldflags
+}
+
+func resolveVersion(ldflags string) string {
+	bi, ok := debug.ReadBuildInfo()
+	if !ok {
+		return ldflags
+	}
+	return pickVersion(ldflags, bi.Main.Version)
+}
+
 func main() {
+	version = resolveVersion(version)
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
