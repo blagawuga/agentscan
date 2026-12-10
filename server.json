@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "dev.wuga/agentscan",
-  "title": "agentscan — find secrets your AI coding agent left in your repo",
-  "description": "Scans AI coding-agent config files for leaked secrets and unsafe git tracking, and reports whether a config file is tracked in git or present in git history. Read-only.",
-  "version": "0.1.0",
+  "title": "agentscan \u2014 find secrets your AI coding agent left in your repo",
+  "description": "Find secrets your AI coding agent wrote into your repo's config files.",
+  "version": "0.1.1",
   "websiteUrl": "https://wuga.dev",
   "repository": {
     "url": "https://github.com/blagawuga/agentscan",
@@ -12,10 +12,8 @@
   },
   "packages": [
     {
-      "registryType": "golang",
-      "identifier": "github.com/blagawuga/agentscan/cmd/agentscan-mcp",
-      "version": "0.1.0",
-      "runtimeHint": "go",
+      "registryType": "oci",
+      "identifier": "ghcr.io/blagawuga/agentscan:0.1.1",
       "transport": {
         "type": "stdio"
       }
