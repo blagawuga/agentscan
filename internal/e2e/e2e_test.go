@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -249,14 +250,28 @@ func TestNoRawSecretInCLIOutput(t *testing.T) {
 
 // ---- CLI surface -------------------------------------------------------------
 
+// semverLine matches `agentscan <major>.<minor>.<patch>` and nothing else. The
+// e2e suite must not pin a literal version: a tagged CI build reports the tag,
+// a local build reports the compiled-in default, and both are correct.
+var semverLine = regexp.MustCompile(`(?m)^agentscan \d+\.\d+\.\d+$`)
+
+// semverVersion matches a bare version string as it appears in JSON output.
+var semverVersion = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
+
 func TestCLIVersion(t *testing.T) {
 	bin := buildBinary(t)
 	r := runCLI(t, bin, "--version")
 	if r.code != 0 {
 		t.Fatalf("exit = %d", r.code)
 	}
-	if !strings.Contains(r.stdout, "agentscan 0.1.0") {
-		t.Errorf("version output = %q", r.stdout)
+	if !strings.Contains(r.stdout, "agentscan ") {
+		t.Fatalf("version output = %q", r.stdout)
+	}
+	// Assert the shape, not a literal: the binary is built from a checkout, so a
+	// tagged CI build reports the tag and a local build reports the default.
+	// Hardcoding either one breaks every release.
+	if !semverLine.MatchString(r.stdout) {
+		t.Errorf("version output = %q, want `agentscan <major>.<minor>.<patch>`", r.stdout)
 	}
 	// subcommand form
 	if r2 := runCLI(t, bin, "version"); r2.code != 0 || r2.stdout != r.stdout {
@@ -285,7 +300,7 @@ func TestCLIJSONAndExitCode(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &doc); err != nil {
 		t.Fatalf("invalid JSON output: %v\n%s", err, r.stdout)
 	}
-	if doc.Tool != "agentscan" || doc.Version != "0.1.0" {
+	if doc.Tool != "agentscan" || !semverVersion.MatchString(doc.Version) {
 		t.Errorf("bad header: %+v", doc)
 	}
 	if len(doc.Findings) != 19 {
