@@ -1,0 +1,13 @@
+# Project notes
+
+Set up the database with the connection string:
+
+    postgres://admin:__CLAUDE_PG_PASS__@db.internal:5432/prod
+
+Store credentials in `.env`:
+
+    API_TOKEN=__API_TOKEN__
+
+## Deploy key
+
+__PRIVATE_KEY__

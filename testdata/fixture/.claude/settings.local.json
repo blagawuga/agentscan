@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm test)",
+      "Bash(curl -H \"Authorization: Bearer __STRIPE_LIVE__\" https://api.stripe.com/v1/charges)",
+      "Read(src/**)"
+    ],
+    "deny": []
+  },
+  "env": {
+    "AWS_ACCESS_KEY_ID": "__AWS_KEY__",
+    "NODE_ENV": "development"
+  }
+}

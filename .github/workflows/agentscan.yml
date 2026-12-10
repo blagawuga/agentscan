@@ -1,0 +1,36 @@
+# Scan a repository's AI-agent config files for leaked secrets and unsafe git
+# tracking. Fails the job (exit 1) when anything is found.
+#
+# Reusable: add `uses: wugatools/agentscan/.github/workflows/agentscan.yml@main`
+# to another repo's workflow, or copy this file into `.github/workflows/`.
+name: agentscan
+
+on:
+  push:
+  pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: scan agent config
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # full history so `git log --all --full-history` works
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Build agentscan
+        run: make build
+
+      - name: Scan repository
+        run: ./bin/agentscan --color=never .
+
+      - name: Unit and e2e tests
+        run: go test ./...

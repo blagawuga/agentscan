@@ -1,0 +1,6 @@
+[model]
+provider = "openai"
+
+[api]
+key = "__OPENAI_KEY__"
+slack_token = "__SLACK_TOKEN__"

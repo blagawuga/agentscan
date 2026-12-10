@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": ["Bash(git push)"],
+    "deny": []
+  },
+  "env": {
+    "GITHUB_TOKEN": "__GH_PAT__"
+  }
+}

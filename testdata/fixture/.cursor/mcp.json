@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "ai": {
+      "command": "node",
+      "args": ["server.js"],
+      "env": {
+        "OPENAI_API_KEY": "__OPENAI_KEY__"
+      }
+    }
+  }
+}
