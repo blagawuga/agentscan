@@ -1,0 +1,40 @@
+name: publish to MCP registry
+
+# Runs after a release, so the registry entry always matches the shipped image.
+# Requires one repo secret: MCP_PRIVATE_KEY — the ed25519 hex key whose public
+# half is in the TXT record at wuga.dev.
+#
+#   gh secret set MCP_PRIVATE_KEY --repo blagawuga/agentscan < ~/.config/mcp/mcp-dns-key.hex
+#
+# The registry entry name (dev.wuga/agentscan) is proven by DNS, so no GitHub
+# OIDC or personal token is involved.
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: install mcp-publisher
+        run: |
+          curl -sSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz" \
+            | tar xz mcp-publisher
+
+      - name: authenticate by DNS
+        env:
+          MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
+        run: ./mcp-publisher login dns --domain wuga.dev --private-key "$MCP_PRIVATE_KEY"
+
+      - name: validate manifest
+        run: ./mcp-publisher validate
+
+      - name: publish
+        run: ./mcp-publisher publish
