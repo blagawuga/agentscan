@@ -33,6 +33,21 @@ jobs:
           MCP_PRIVATE_KEY: ${{ secrets.MCP_PRIVATE_KEY }}
         run: ./mcp-publisher login dns --domain wuga.dev --private-key "$MCP_PRIVATE_KEY"
 
+      - name: sync manifest version to the tag
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          [ -z "$TAG" ] && TAG="$(git describe --tags --abbrev=0 | sed 's/^v//')"
+          python3 - "$TAG" <<'PY'
+          import json, sys, pathlib
+          tag = sys.argv[1]
+          p = pathlib.Path("server.json")
+          d = json.loads(p.read_text())
+          d["version"] = tag
+          d["packages"][0]["identifier"] = f"ghcr.io/blagawuga/agentscan:{tag}"
+          p.write_text(json.dumps(d, indent=2) + "\n")
+          print("server.json ->", tag)
+          PY
+
       - name: validate manifest
         run: ./mcp-publisher validate
 
