@@ -82,6 +82,7 @@ changelog:
 # `brew install blagawuga/tap/agentscan`
 homebrew_casks:
   - name: agentscan
+    skip_upload: "{{ if not .Env.HOMEBREW_TAP_TOKEN }}true{{ end }}"
     repository:
       owner: blagawuga
       name: homebrew-tap
@@ -96,6 +97,7 @@ homebrew_casks:
 # `scoop install agentscan` from the wuga bucket
 scoops:
   - name: agentscan
+    skip_upload: "{{ if not .Env.SCOOP_BUCKET_TOKEN }}true{{ end }}"
     repository:
       owner: blagawuga
       name: scoop-bucket
