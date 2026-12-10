@@ -46,3 +46,15 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           SCOOP_BUCKET_TOKEN: ${{ secrets.SCOOP_BUCKET_TOKEN }}
+
+  # goreleaser creates the GitHub release with GITHUB_TOKEN, and GitHub does not
+  # fire workflow triggers for events raised that way — so `release: published`
+  # on mcp-publish.yml silently never ran and the registry sat a version behind.
+  # Call it explicitly instead.
+  publish-registry:
+    needs: goreleaser
+    uses: ./.github/workflows/mcp-publish.yml
+    permissions:
+      contents: read
+      packages: read
+    secrets: inherit

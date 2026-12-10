@@ -10,9 +10,14 @@ name: publish to MCP registry
 # OIDC or personal token is involved.
 
 on:
+  # NOTE: `release: published` never fires for releases created by goreleaser,
+  # because GitHub does not trigger workflows from events raised with the
+  # GITHUB_TOKEN. release.yml calls this workflow directly instead; the release
+  # trigger is kept for the case where a human publishes a release by hand.
   release:
     types: [published]
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
