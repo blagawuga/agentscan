@@ -37,6 +37,18 @@ builds:
       - -X main.version={{ .Version }}
     mod_timestamp: "{{ .CommitTimestamp }}"
 
+  - id: agentscan-mcp
+    main: ./cmd/agentscan-mcp
+    binary: agentscan-mcp
+    env:
+      - CGO_ENABLED=0
+    goos: [linux, darwin, windows]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w
+      - -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
 archives:
   - id: default
     formats: [tar.gz]

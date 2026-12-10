@@ -55,13 +55,45 @@ AGENTS.md                     .windsurf/mcp.json
 ## Install
 
 ```bash
-git clone https://github.com/blagawuga/agentscan && cd agentscan
-make build            # -> ./bin/agentscan
-# or, to put it on your PATH:
+# Go (any platform)
 go install github.com/blagawuga/agentscan/cmd/agentscan@latest
+
+# Homebrew
+brew install blagawuga/tap/agentscan
+
+# Scoop (Windows)
+scoop bucket add blagawuga https://github.com/blagawuga/scoop-bucket
+scoop install agentscan
+
+# Docker
+docker run --rm -v "$PWD:/scan" ghcr.io/blagawuga/agentscan /scan
 ```
 
-Requires Go 1.27+. No runtime dependencies, no network calls, no telemetry.
+Prebuilt binaries for Linux, macOS and Windows (amd64/arm64), plus `.deb`, `.rpm`
+and `.apk`, are on the releases page.
+
+Requires Go 1.27+ to build. No runtime dependencies, no network calls, no telemetry.
+
+## Use it as an MCP server
+
+So your agent can check itself. Add to `claude_desktop_config.json`, `.mcp.json`,
+or the equivalent for Cursor / Codex:
+
+```json
+{
+  "mcpServers": {
+    "agentscan": { "command": "agentscan-mcp" }
+  }
+}
+```
+
+Two tools:
+
+- **`scan_agent_configs`** — scan a repo for secrets in agent config files
+- **`check_git_tracking`** — is a specific config file tracked, or in git history?
+
+Read-only by design. An MCP tool that rewrites files can destroy work, and the
+agent calling it is the thing being audited. Remediation stays a human command.
 
 ## One-command demo
 
