@@ -168,13 +168,23 @@ func Run(root string) (*Result, error) {
 		if !tracked {
 			continue
 		}
-		if AlwaysGitignored[rel] || fileHasSecret(res.Findings, rel) {
-			res.Findings = append(res.Findings, Finding{
-				File:    rel,
-				Kind:    KindTracked,
-				Message: "tracked in git — should be gitignored",
-			})
+		// Every committed agent-config file is reported. Until 2026-12-12 this
+		// was gated on the file also being AlwaysGitignored or already having a
+		// detected secret, which meant a committed .mcp.json with no detected
+		// secret produced no output at all — the tool was silent on exactly the
+		// case it exists to catch. On a 52-repo sample it missed 28 of 43.
+		//
+		// A file that also holds a detected secret keeps the stronger message;
+		// the tracked finding is emitted either way.
+		msg := "tracked in git — should be gitignored"
+		if fileHasSecret(res.Findings, rel) {
+			msg = "tracked in git and contains a secret — rotate the key, then gitignore"
 		}
+		res.Findings = append(res.Findings, Finding{
+			File:    rel,
+			Kind:    KindTracked,
+			Message: msg,
+		})
 	}
 
 	sortFindings(res.Findings)

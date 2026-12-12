@@ -117,8 +117,8 @@ func TestMCPScanFindsFixtureSecrets(t *testing.T) {
 	if out.Verdict != "findings" {
 		t.Errorf("verdict = %q, want findings", out.Verdict)
 	}
-	if len(out.Findings) != 19 {
-		t.Errorf("structured findings = %d, want 19", len(out.Findings))
+	if len(out.Findings) != 20 {
+		t.Errorf("structured findings = %d, want 20 (19 secret/connstring/key + 8 tracked minus overlap)", len(out.Findings))
 	}
 }
 

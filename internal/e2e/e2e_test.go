@@ -102,6 +102,14 @@ func cleanRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	// A repo is only "clean" if the agent config is untracked as well as
+	// secret-free. Since 2026-12-12 a committed config is itself a finding,
+	// which is the point — before that fix the tool was silent on exactly this
+	// case. Gitignoring the directory makes this a genuinely clean repo.
+	gi := "# agent config holds plaintext credentials by design\n.windsurf/\n"
+	if err := os.WriteFile(filepath.Join(dst, ".gitignore"), []byte(gi), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	git(t, dst, "init", "-q")
 	git(t, dst, "add", "-A")
 	return dst
@@ -176,6 +184,7 @@ var wantFindings = []string{
 	".mcp.json|connstring|Connection string with credentials|mcpServers.postgres.args[2]|sup3r-s3*** (15 chars)",
 	".mcp.json|secret|Anthropic API key|mcpServers.search.args[1]|sk-ant-a*** (47 chars)",
 	".mcp.json|tracked",
+	".windsurf/mcp.json|tracked",
 	"AGENTS.md|secret|GitHub OAuth token||gho_0123*** (40 chars)",
 	"AGENTS.md|tracked",
 	"CLAUDE.md|connstring|Connection string with credentials||hunter2h*** (14 chars)",
@@ -303,11 +312,11 @@ func TestCLIJSONAndExitCode(t *testing.T) {
 	if doc.Tool != "agentscan" || !semverVersion.MatchString(doc.Version) {
 		t.Errorf("bad header: %+v", doc)
 	}
-	if len(doc.Findings) != 19 {
-		t.Errorf("findings = %d, want 19", len(doc.Findings))
+	if len(doc.Findings) != 20 {
+		t.Errorf("findings = %d, want 20", len(doc.Findings))
 	}
 	s := doc.Summary
-	if s.Secrets != 9 || s.ConnStrings != 2 || s.PrivateKeys != 1 || s.Tracked != 7 {
+	if s.Secrets != 9 || s.ConnStrings != 2 || s.PrivateKeys != 1 || s.Tracked != 8 {
 		t.Errorf("summary = %+v", s)
 	}
 }

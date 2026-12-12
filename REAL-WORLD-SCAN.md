@@ -53,3 +53,42 @@ provider-prefix rules (Stripe/AWS/GitHub/Anthropic/OpenAI/Slack) still work and
 are the reason to run it over a plain shell command, but on this sample they fired
 zero times, because well-formed provider keys are genuinely rare in committed
 config.
+
+## Ground truth (2026-12-12, after finding the undercount flaw)
+
+Measured with `git ls-files` directly, no tool involved:
+
+| metric | value |
+|---|---|
+| sample size | 52 repos |
+| repos with a committed agent-config file | **43 (83%)** |
+| total committed config files | **200** |
+| tool reported (buggy) | 15 |
+
+The tool undercounted by 28 repos because the tracked finding is gated on the
+file also being secret-bearing (see REPORTING-FLAW.md).
+
+**This 83% is not a general GitHub statistic and must never be quoted as one.**
+The sample was built by GitHub code search for those exact filenames, so every
+candidate has at least one by construction. It measures this sample only.
+
+What it *does* establish is the tool's error rate on its own core check, which is
+the number that matters: it missed two thirds of the committed configs present.
+
+## After the undercount fix (2026-12-12, same 52 repos)
+
+| metric | buggy | fixed | ground truth |
+|---|---|---|---|
+| repos with a tracked config reported | 15 | **42** | 43 |
+| total findings | 15 | 94 | — |
+| secrets flagged | 0 | 0 | 0 |
+
+The undercount is closed (42 of 43). The single remaining miss is
+`Zproger/ConceptLoom`, which keeps its config under `adapters/claude-code/…`
+rather than at the repo root — the tool scans root paths only. That is a
+documented scope limit, not a defect, and the ground-truth grep over-counted it
+because POSIX `**` does not recurse the way it was written.
+
+**Secrets flagged remains 0, and that is the correct answer for this sample:**
+every candidate was a template (`.mcp.json.template`), a placeholder, or a
+genuinely secret-free config.
