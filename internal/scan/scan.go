@@ -83,10 +83,16 @@ func MatchSecrets(s string) []Match {
 					start, end = loc[gi], loc[gi+1]
 				}
 			}
+			secret := s[start:end]
+			// Documentation is full of credential-shaped strings. Reporting
+			// `your-api-key` in a README is how a scanner gets uninstalled.
+			if patterns.IsPlaceholder(secret) {
+				continue
+			}
 			all = append(all, Match{
 				Name:   p.Name,
 				Kind:   p.Kind,
-				Secret: s[start:end],
+				Secret: secret,
 				Start:  start,
 				End:    end,
 			})
