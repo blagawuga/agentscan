@@ -51,6 +51,8 @@ type Finding struct {
 	Redacted string `json:"redacted,omitempty"`
 	LineText string `json:"line_text,omitempty"`
 	Message  string `json:"message,omitempty"`
+
+	secret string // never serialised
 }
 
 // Result is the outcome of a scan.
@@ -228,7 +230,23 @@ func committedSecret(dir, rel string) (bool, error) {
 	return false, nil
 }
 
+// scanFile returns the secrets in one file, with every one of them removed from
+// every line that is quoted back.
 func scanFile(rel string, data []byte) []Finding {
+	out := rawScan(rel, data)
+	secrets := make([]string, len(out))
+	for i, f := range out {
+		secrets[i] = f.secret
+	}
+	// Longest first, so a secret inside another cannot leave a tail behind.
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	for i := range out {
+		out[i].LineText = redactLine(out[i].LineText, out[i].secret, secrets)
+	}
+	return out
+}
+
+func rawScan(rel string, data []byte) []Finding {
 	if strings.HasSuffix(rel, ".json") {
 		if fs, err := scanJSON(rel, data); err == nil {
 			return fs
@@ -258,7 +276,8 @@ func scanJSON(rel string, data []byte) ([]Finding, error) {
 				Pattern:  m.Name,
 				Path:     path,
 				Redacted: redact.Secret(m.Secret),
-				LineText: redactLine(raw, m.Secret),
+				LineText: raw,
+				secret:   m.Secret,
 			})
 		}
 	})
@@ -285,7 +304,8 @@ func scanLines(rel string, data []byte) []Finding {
 				Pattern:  m.Name,
 				Path:     table,
 				Redacted: redact.Secret(m.Secret),
-				LineText: redactLine(raw, m.Secret),
+				LineText: raw,
+				secret:   m.Secret,
 			})
 		}
 	}
@@ -298,17 +318,29 @@ func splitLines(data []byte) []string {
 	return strings.Split(string(data), "\n")
 }
 
-func redactLine(line, secret string) string {
-	if secret == "" {
-		return line
+// minReplace is the shortest secret that is substituted inside a line. Anything
+// shorter would rewrite ordinary text around it, so the line is withheld.
+const minReplace = 6
+
+func redactLine(line, own string, secrets []string) string {
+	const withheld = "(line withheld: could not redact safely)"
+	found := false
+	for _, secret := range secrets {
+		for _, form := range []string{secret, jsonEscape(secret)} {
+			if form == "" || !strings.Contains(line, form) {
+				continue
+			}
+			if len(form) < minReplace {
+				return withheld
+			}
+			line = strings.ReplaceAll(line, form, redact.Secret(secret))
+			found = found || secret == own
+		}
 	}
-	if strings.Contains(line, secret) {
-		return strings.Replace(line, secret, redact.Secret(secret), 1)
+	if !found {
+		return withheld
 	}
-	if esc := jsonEscape(secret); esc != secret && strings.Contains(line, esc) {
-		return strings.Replace(line, esc, redact.Secret(secret), 1)
-	}
-	return "(line withheld: could not redact safely)"
+	return line
 }
 
 func jsonEscape(s string) string {

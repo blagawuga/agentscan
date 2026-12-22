@@ -121,3 +121,18 @@ func TestBrokenIndexIsAnErrorNotClean(t *testing.T) {
 		t.Errorf("exit = %d, want 2\n%s", r.code, r.stdout)
 	}
 }
+
+func TestNoSecretSurvivesInQuotedLines(t *testing.T) {
+	bin := buildBinary(t)
+	a, b := "ghp_"+strings.Repeat("a1", 20), "gho_"+strings.Repeat("b2", 20)
+	repo := repoWith(t, map[string]string{
+		".mcp.json": `{"env":{"A":"` + a + `","B":"` + b + `"}}`,
+		"CLAUDE.md": "token=" + a + " token=" + a + "\n",
+	})
+	for _, args := range [][]string{{"--no-color", repo}, {"--json", repo}} {
+		out := runCLI(t, bin, args...).stdout
+		if strings.Contains(out, a) || strings.Contains(out, b) {
+			t.Errorf("raw secret printed:\n%s", out)
+		}
+	}
+}
