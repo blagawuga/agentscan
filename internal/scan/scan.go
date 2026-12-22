@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"sort"
@@ -93,7 +94,7 @@ func matchSecrets(s string, prose bool) []Match {
 			// Documentation is full of credential-shaped strings. Reporting
 			// `your-api-key` in a README is how a scanner gets uninstalled.
 			word := prose && p.Name == "Inline credential" && plainWord.MatchString(secret)
-			if patterns.IsPlaceholder(secret) || word || (p.Strict && !patterns.LooksRandom(secret)) {
+			if patterns.IsPlaceholder(secret) || word || (p.Strict && (patterns.IsName(secret) || !patterns.LooksRandom(secret))) {
 				continue
 			}
 			all = append(all, Match{
@@ -143,8 +144,10 @@ func RunWith(root string, opts Options) (*Result, error) {
 
 	res := &Result{Root: absRoot, Targets: []string{}, Findings: []Finding{}}
 
-	files, unreadable := discover(absRoot, opts.Exclude)
-	res.Skipped = unreadable
+	files, unreadable, nested := discover(absRoot, opts.Exclude)
+	for _, u := range unreadable {
+		res.Skipped = append(res.Skipped, u+" (could not be read)")
+	}
 	// onDisk holds the secrets the working copy has, per file.
 	onDisk := map[string]map[string]bool{}
 	for _, rel := range files {
@@ -173,27 +176,47 @@ func RunWith(root string, opts Options) (*Result, error) {
 		}
 	}
 
-	if err := checkGit(res, opts, onDisk); err != nil {
-		return nil, err
+	// The root, then every repository or submodule below it.
+	seenRepos := map[string]bool{}
+	for _, prefix := range append([]string{""}, nested...) {
+		if err := checkGit(res, opts, prefix, onDisk, seenRepos); err != nil {
+			return nil, err
+		}
 	}
 	sortFindings(res.Findings)
 	return res, nil
 }
 
-// checkGit reports what git holds. Outside a repository there is nothing to
-// check, but inside one a git failure must stop the scan: reporting "clean"
-// without having looked is worse than reporting nothing.
-func checkGit(res *Result, opts Options, onDisk map[string]map[string]bool) error {
+// checkGit reports what git holds for the directory prefix below the root.
+// Outside a repository there is nothing to check, but inside one a git failure
+// must stop the scan: reporting "clean" without having looked is worse than
+// reporting nothing.
+func checkGit(res *Result, opts Options, prefix string, onDisk map[string]map[string]bool, seenRepos map[string]bool) error {
 	// Git does not see through a symlinked working directory on every platform.
-	dir, err := filepath.EvalSymlinks(res.Root)
+	dir, err := filepath.EvalSymlinks(filepath.Join(res.Root, filepath.FromSlash(prefix)))
 	if err != nil {
 		return err
 	}
 	if !gitcheck.InsideRepo(dir) {
 		return nil
 	}
-	if res.GitRoot, err = gitcheck.RepoRoot(dir); err != nil {
+	gitRoot, err := gitcheck.RepoRoot(dir)
+	if err != nil {
 		return fmt.Errorf("cannot check git tracking: %w", err)
+	}
+	if prefix == "" {
+		res.GitRoot = gitRoot
+	}
+	common, shallow, err := gitcheck.Describe(dir)
+	if err != nil {
+		return fmt.Errorf("cannot check git tracking: %w", err)
+	}
+	// A linked worktree shares its history with a repository already searched.
+	searched := seenRepos[common]
+	seenRepos[common] = true
+	if shallow && !opts.NoHistory && !searched {
+		res.Skipped = append(res.Skipped, path.Join(prefix, "git history")+
+			" (shallow clone: fetch the full history, or pass --no-history)")
 	}
 
 	staged, err := gitcheck.Staged(dir, pathspecs())
@@ -201,7 +224,7 @@ func checkGit(res *Result, opts Options, onDisk map[string]map[string]bool) erro
 		return fmt.Errorf("cannot check git tracking: %w", err)
 	}
 	var past gitcheck.Blobs
-	if opts.NoHistory {
+	if opts.NoHistory || searched {
 		past, err = gitcheck.Head(dir)
 	} else {
 		past, err = gitcheck.History(dir, pathspecs())
@@ -214,8 +237,9 @@ func checkGit(res *Result, opts Options, onDisk map[string]map[string]bool) erro
 	versions := map[string][]string{}
 	var ids []string
 	for _, blobs := range []gitcheck.Blobs{staged, past} {
-		for rel, list := range blobs {
-			if IsTarget(rel) && !excluded(rel, opts.Exclude) {
+		for inRepo, list := range blobs {
+			rel := path.Join(prefix, inRepo)
+			if IsTarget(rel) && !skipped(rel) && !excluded(rel, opts.Exclude) {
 				versions[rel] = append(versions[rel], list...)
 				ids = append(ids, list...)
 			}
@@ -276,7 +300,23 @@ func checkGit(res *Result, opts Options, onDisk map[string]map[string]bool) erro
 	return nil
 }
 
+// scanFile returns the secrets in one file, with every one of them removed from
+// every line that is quoted back.
 func scanFile(rel string, data []byte) []Finding {
+	out := rawScan(rel, data)
+	var secrets []string
+	for _, f := range out {
+		secrets = append(secrets, f.secret)
+	}
+	// Longest first, so a secret inside another cannot leave a tail behind.
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	for i := range out {
+		out[i].LineText = redactLine(out[i].LineText, out[i].secret, secrets)
+	}
+	return out
+}
+
+func rawScan(rel string, data []byte) []Finding {
 	if strings.HasSuffix(rel, ".json") {
 		if fs, err := scanJSON(rel, data); err == nil {
 			return fs
@@ -297,6 +337,11 @@ func lastKey(path string) string {
 	return path[strings.LastIndex(path, ".")+1:]
 }
 
+func isWorkingDir(key, val string) bool {
+	k := strings.ToUpper(key)
+	return (k == "PWD" || k == "OLDPWD") && strings.HasPrefix(val, "/")
+}
+
 func scanJSON(rel string, data []byte) ([]Finding, error) {
 	var out []Finding
 	lines := splitLines(data)
@@ -307,7 +352,7 @@ func scanJSON(rel string, data []byte) ([]Finding, error) {
 		flag := strings.HasPrefix(prev, "--") && patterns.IsSecretKey(strings.TrimPrefix(prev, "--")) &&
 			strings.HasSuffix(path, "]")
 		prev = val
-		if len(ms) == 0 && (flag || patterns.IsSecretKey(lastKey(path))) && patterns.IsKeyedSecret(val) {
+		if len(ms) == 0 && (flag || (patterns.IsSecretKey(lastKey(path)) && !isWorkingDir(lastKey(path), val))) && patterns.IsKeyedSecret(val) {
 			ms = []Match{{Name: "Credential setting", Kind: patterns.KindSecret, Secret: val, End: len(val)}}
 		}
 		if len(ms) == 0 {
@@ -326,7 +371,7 @@ func scanJSON(rel string, data []byte) ([]Finding, error) {
 				Pattern:  m.Name,
 				Path:     path,
 				Redacted: redact.Secret(m.Secret),
-				LineText: redactLine(raw, m.Secret),
+				LineText: raw,
 				secret:   m.Secret,
 			})
 		}
@@ -354,7 +399,7 @@ func scanLines(rel string, data []byte) []Finding {
 				Pattern:  m.Name,
 				Path:     table,
 				Redacted: redact.Secret(m.Secret),
-				LineText: redactLine(raw, m.Secret),
+				LineText: raw,
 				secret:   m.Secret,
 			})
 		}
@@ -368,17 +413,29 @@ func splitLines(data []byte) []string {
 	return strings.Split(string(data), "\n")
 }
 
-func redactLine(line, secret string) string {
-	if secret == "" {
-		return line
+// minReplace is the shortest secret that is substituted inside a line. Anything
+// shorter would rewrite ordinary text around it, so the line is withheld.
+const minReplace = 6
+
+func redactLine(line, own string, secrets []string) string {
+	const withheld = "(line withheld: could not redact safely)"
+	found := false
+	for _, secret := range secrets {
+		for _, form := range []string{secret, jsonEscape(secret)} {
+			if form == "" || !strings.Contains(line, form) {
+				continue
+			}
+			if len(form) < minReplace {
+				return withheld
+			}
+			line = strings.ReplaceAll(line, form, redact.Secret(secret))
+			found = found || secret == own
+		}
 	}
-	if strings.Contains(line, secret) {
-		return strings.Replace(line, secret, redact.Secret(secret), 1)
+	if !found {
+		return withheld
 	}
-	if esc := jsonEscape(secret); esc != secret && strings.Contains(line, esc) {
-		return strings.Replace(line, esc, redact.Secret(secret), 1)
-	}
-	return "(line withheld: could not redact safely)"
+	return line
 }
 
 func jsonEscape(s string) string {

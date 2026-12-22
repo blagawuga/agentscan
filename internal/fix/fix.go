@@ -69,6 +69,10 @@ func Run(opts Options) (int, error) {
 
 	failed := false
 
+	for _, s := range res.Skipped {
+		fmt.Fprintf(out, "  %s not checked: %s\n", p.yellow("!"), s)
+	}
+
 	// Only local override files are untracked. Shared files such as CLAUDE.md
 	// or .mcp.json stay committed; a secret in one has to be replaced by hand.
 	var toUntrack, shared []string
@@ -259,9 +263,16 @@ func rewriteDeny(root, rel string, dry bool) ([]string, error) {
 			kept = append(kept, e)
 			continue
 		}
+		// Cut by position, last first: replacing by value would rewrite every
+		// "s" in the rule if the password were "s".
 		red := s
+		for i := len(ms) - 1; i >= 0; i-- {
+			red = red[:ms[i].Start] + Placeholder + red[ms[i].End:]
+		}
 		for _, m := range ms {
-			red = strings.ReplaceAll(red, m.Secret, Placeholder)
+			if len(m.Secret) >= 8 {
+				red = strings.ReplaceAll(red, m.Secret, Placeholder) // later copies
+			}
 			notes = append(notes, fmt.Sprintf("allow → deny  (%s, redacted %s)", m.Name, redact.Secret(m.Secret)))
 		}
 		moved = append(moved, red)

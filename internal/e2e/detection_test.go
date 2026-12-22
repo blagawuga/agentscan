@@ -106,3 +106,88 @@ func TestNestedAndDeletedFiles(t *testing.T) {
 		t.Errorf("--exclude exit = %d, want 0\n%s", r.code, r.stdout)
 	}
 }
+
+func TestNoSecretSurvivesInQuotedLines(t *testing.T) {
+	bin := buildBinary(t)
+	a, b := fake("", 20), fake("Zz", 20)
+	repo := repoWith(t, map[string]string{
+		".mcp.json": `{"env":{"A_TOKEN":"` + a + `","B_TOKEN":"` + b + `"},"c":"curl -u ` + a + `:` + a + ` https://x"}`,
+		"CLAUDE.md": "token=" + a + " token=" + a + "\n",
+	})
+	for _, args := range [][]string{{"--no-color", repo}, {"--json", repo}} {
+		out := runCLI(t, bin, args...).stdout
+		if strings.Contains(out, a) || strings.Contains(out, b) {
+			t.Errorf("raw secret printed:\n%s", out)
+		}
+	}
+}
+
+func TestShortPasswordDoesNotMangleRules(t *testing.T) {
+	bin := buildBinary(t)
+	repo := repoWith(t, map[string]string{
+		".claude/settings.json": `{"permissions":{"allow":["Bash(curl -u bob:s https://s.example/sss)"]}}`,
+	})
+	runCLI(t, bin, "fix", repo)
+	got := string(mustRead(t, filepath.Join(repo, ".claude", "settings.json")))
+	if !strings.Contains(got, "Bash(curl -u bob:${AGENTSCAN_REDACTED} https://s.example/sss)") {
+		t.Errorf("rule mangled:\n%s", got)
+	}
+}
+
+func TestShallowCloneAndNestedRepoAndSkillNamedVenv(t *testing.T) {
+	bin := buildBinary(t)
+	commit := func(dir string) {
+		git(t, dir, "add", "-A", "-f")
+		git(t, dir, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "c", "--allow-empty")
+	}
+	src := repoWith(t, map[string]string{"README.md": "x"})
+	commit(src)
+	commit(src)
+	shallow := filepath.Join(t.TempDir(), "s")
+	git(t, src, "clone", "-q", "--depth", "1", "file://"+src, shallow)
+	if r := runCLI(t, bin, shallow); r.code != 2 {
+		t.Errorf("shallow exit = %d, want 2\n%s", r.code, r.stdout)
+	}
+	if r := runCLI(t, bin, "--no-history", shallow); r.code != 0 {
+		t.Errorf("shallow --no-history exit = %d, want 0\n%s", r.code, r.stdout)
+	}
+
+	outer := repoWith(t, map[string]string{"README.md": "x"})
+	inner := filepath.Join(outer, "sub")
+	if err := os.MkdirAll(inner, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git(t, inner, "init", "-q")
+	if err := os.WriteFile(filepath.Join(inner, "CLAUDE.md"), []byte(fake("glpat"+"-", 20)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	commit(inner)
+	git(t, inner, "rm", "-q", "CLAUDE.md")
+	commit(inner)
+	if r := runCLI(t, bin, "--no-color", outer); r.code != 1 || !strings.Contains(r.stdout, "sub/CLAUDE.md") {
+		t.Errorf("nested exit = %d\n%s", r.code, r.stdout)
+	}
+
+	skill := repoWith(t, map[string]string{".claude/skills/venv/SKILL.md": fake("glpat"+"-", 20)})
+	if r := runCLI(t, bin, skill); r.code != 1 {
+		t.Errorf("skill named venv exit = %d, want 1\n%s", r.code, r.stdout)
+	}
+}
+
+func TestNamesAndProseAreNotSecrets(t *testing.T) {
+	repo := repoWith(t, map[string]string{
+		"CLAUDE.md": "Basic TypeScript/JavaScript2024 knowledge\nmariadb server, then mkdir -p/var/lib/x\nuse --api-key MY_API_KEY_123\n",
+		".mcp.json": `{"a":{"api_key":"ANTHROPIC_API_KEY_1","secretKey":"kube-Secret-name","SECRET":"my-App.Config"},"args":["--token","Bitwarden:item/1"]}`,
+	})
+	res, err := scan.Run(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range res.Findings {
+		t.Errorf("false positive: %s %s %s", f.File, f.Pattern, f.LineText)
+	}
+	keyed := repoWith(t, map[string]string{".mcp.json": `{"DB_PASSWORD":"/` + fake("aB3+", 12) + `"}`})
+	if res, err := scan.Run(keyed); err != nil || len(res.Findings) == 0 {
+		t.Errorf("password starting with / missed (%v)", err)
+	}
+}

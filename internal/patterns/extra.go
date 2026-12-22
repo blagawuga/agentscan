@@ -28,10 +28,11 @@ var extra = []Pattern{
 	provider("SendGrid API key", `\bSG\.[0-9A-Za-z_\-]{22}\.[0-9A-Za-z_\-]{43}`),
 	provider("Stripe restricted key", `\brk_(?:live|test)_[0-9A-Za-z]{12,}`),
 	provider("JSON Web Token", `\beyJ[0-9A-Za-z_\-]{10,}\.eyJ[0-9A-Za-z_\-]{10,}\.[0-9A-Za-z_\-]{10,}`),
-	command("Authorization header", `(?i)\b(?:bearer|basic)\s+([0-9A-Za-z._~+/\-]{16,}=*)`, true),
+	command("Authorization header", `(?:(?i:authorization)["']?\s*[:=]\s*["']?(?i:bearer|basic|token)|\b(?i:bearer))\s+([0-9A-Za-z._~+/\-]{16,}=*)`, true),
+	command("Authorization header", `^(?:Basic|Token)\s+([0-9A-Za-z._~+/\-]{16,}=*)$`, true),
 	command("Password in curl command", `\bcurl\b[^|;&\n]*?\s(?:-u|--user)[ =]*["']?[^\s:"'$]+:([^\s"'$<{]+)`, false),
 	command("Password in sshpass command", `\bsshpass\s+-p\s*["']?([^\s"'$<]+)`, false),
-	command("Password in MySQL command", `\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^|;&\n]*?\s-p["']?([^\s"'$<\-][^\s"']*)`, false),
+	command("Password in MySQL command", `\b(?:mysql|mysqldump|mysqladmin|mariadb)\b[^|;&,\n]*?\s-p["']?([^\s"'$<\-/][^\s"']*)`, false),
 	command("Password in redis-cli command", `\bredis-cli\b[^|;&\n]*?\s-a\s+["']?([^\s"'$<\-][^\s"']*)`, false),
 	command("Password in registry login", `\b(?:docker|podman|oras|helm registry)\s+login\b[^|;&\n]*?\s(?:-p|--password)[ =]+["']?([^\s"'$<\-][^\s"']*)`, false),
 	command("Password piped to sudo", `\becho\s+["']?([^\s"'|$<]+)["']?\s*\|\s*sudo\s+-S\b`, false),
@@ -78,12 +79,22 @@ func IsSecretKey(name string) bool {
 	return secretKey.MatchString(strings.ReplaceAll(strings.ToLower(name), "-", "_"))
 }
 
+// name matches what is evidently the name of a secret rather than its value: an
+// environment variable, words joined by punctuation, or a secret-store address.
+var name = regexp.MustCompile(`^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+|[A-Za-z]+(?:[-._][A-Za-z]+)+|(?i:arn|bitwarden|keychain|ssm|doppler|pass|secretsmanager):.*)$`)
+
+// path matches an ordinary lower-case file path. A key may also begin with "/".
+var path = regexp.MustCompile(`^(?:\.{1,2}|~)/|^(?:/[a-z0-9._\-]*)+$`)
+
+// IsName reports whether v only refers to a secret.
+func IsName(v string) bool { return name.MatchString(v) }
+
 // IsKeyedSecret reports whether v, stored under a credential name, is a real one.
 func IsKeyedSecret(v string) bool {
-	if IsPlaceholder(v) || !LooksRandom(v) {
+	if IsPlaceholder(v) || IsName(v) || path.MatchString(v) || !LooksRandom(v) {
 		return false
 	}
-	for _, p := range []string{"/", "./", "~", "{", "http://", "https://"} {
+	for _, p := range []string{"{", "http://", "https://"} {
 		if strings.HasPrefix(v, p) {
 			return false
 		}

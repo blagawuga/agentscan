@@ -62,10 +62,7 @@ func TestWalkJSONRejectsMalformed(t *testing.T) {
 func TestScanJSONRedacts(t *testing.T) {
 	raw := `{"permissions":{"allow":["Bash(curl -H \"Authorization: Bearer ` +
 		"sk_live_" + strings.Repeat("a", 20) + `\")"]}}`
-	fs, err := scanJSON("x.json", []byte(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
+	fs := scanFile("x.json", []byte(raw))
 	if len(fs) != 1 {
 		t.Fatalf("expected 1 finding, got %d", len(fs))
 	}

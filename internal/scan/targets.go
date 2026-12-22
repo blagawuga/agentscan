@@ -41,10 +41,25 @@ var targetDirs = []struct{ dir, ext string }{
 	{".cursor/rules", ".md"},
 }
 
-// skipDirs hold other people's code or build output.
+// skipDirs hold other people's code.
 var skipDirs = map[string]bool{
-	".git": true, "node_modules": true, "vendor": true, "dist": true,
-	"build": true, "target": true, ".venv": true, "venv": true, "__pycache__": true,
+	".git": true, "node_modules": true, "vendor": true,
+	".venv": true, "venv": true, "__pycache__": true,
+}
+
+// skipped reports whether rel lies in a skipped directory. Nothing inside an
+// agent's own folder is skipped: a skill may well be called "venv".
+func skipped(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for _, p := range parts[:len(parts)-1] {
+		if p == ".claude" || p == ".cursor" {
+			return false
+		}
+		if skipDirs[p] {
+			return true
+		}
+	}
+	return false
 }
 
 // IsTarget reports whether the slash-separated relative path is an agent config.
@@ -93,7 +108,8 @@ func excluded(rel string, excludes []string) bool {
 }
 
 // discover lists the target files on disk, and the directories it could not read.
-func discover(root string, excludes []string) (files, unreadable []string) {
+// It also lists the directories below the root that are repositories themselves.
+func discover(root string, excludes []string) (files, unreadable, nested []string) {
 	seen := map[string]bool{}
 	add := func(rel string) {
 		if !seen[rel] && !excluded(rel, excludes) {
@@ -123,8 +139,14 @@ func discover(root string, excludes []string) (files, unreadable []string) {
 			return nil
 		}
 		if d.IsDir() {
-			if rel != "." && (skipDirs[d.Name()] || excluded(rel, excludes)) {
+			if rel == "." {
+				return nil
+			}
+			if skipped(rel+"/") || excluded(rel, excludes) {
 				return filepath.SkipDir
+			}
+			if _, err := os.Lstat(filepath.Join(p, ".git")); err == nil {
+				nested = append(nested, rel)
 			}
 			return nil
 		}
@@ -134,5 +156,5 @@ func discover(root string, excludes []string) (files, unreadable []string) {
 		return nil
 	})
 	sort.Strings(files)
-	return files, unreadable
+	return files, unreadable, nested
 }

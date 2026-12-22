@@ -17,7 +17,7 @@ import (
 // breaks on symlinked paths). core.fsmonitor is forced off because the scanned
 // repository may be untrusted and that setting names a program to execute.
 func git(dir string, args ...string) *exec.Cmd {
-	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
+	cmd := exec.Command("git", append([]string{"-C", dir, "-c", "core.fsmonitor=false", "-c", "protocol.allow=never"}, args...)...)
 	// A partial clone must not fetch (and so run a remote helper) during a scan.
 	cmd.Env = append(os.Environ(), "GIT_NO_LAZY_FETCH=1")
 	return cmd
@@ -54,6 +54,23 @@ func InsideRepo(dir string) bool {
 		}
 		dir = parent
 	}
+}
+
+// Describe returns the git directory that holds dir's history, shared by all of
+// a repository's worktrees, and whether that history is cut short.
+func Describe(dir string) (common string, shallow bool, err error) {
+	out, err := output(git(dir, "rev-parse", "--is-shallow-repository", "--git-common-dir"))
+	if err != nil {
+		return "", false, err
+	}
+	first, rest, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
+	if !filepath.IsAbs(rest) {
+		rest = filepath.Join(dir, rest)
+	}
+	if resolved, err := filepath.EvalSymlinks(rest); err == nil {
+		rest = resolved
+	}
+	return rest, first == "true", nil
 }
 
 // RepoRoot returns the absolute top-level directory of the git work tree that

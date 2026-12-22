@@ -33,6 +33,7 @@ type Document struct {
 	Scanned  int            `json:"targets_scanned"`
 	Findings []scan.Finding `json:"findings"`
 	Summary  Summary        `json:"summary"`
+	Skipped  []string       `json:"skipped,omitempty"`
 }
 
 type painter struct{ on bool }
@@ -90,6 +91,7 @@ func renderJSON(w io.Writer, version string, res *scan.Result) {
 		Scanned:  res.Scanned,
 		Findings: res.Findings,
 		Summary:  summarize(res),
+		Skipped:  res.Skipped,
 	}
 	if doc.Findings == nil {
 		doc.Findings = []scan.Finding{}
@@ -109,6 +111,11 @@ func renderHuman(w io.Writer, version string, res *scan.Result, opts Options) {
 		p.dim("scanned:"), res.Scanned)
 	for _, s := range res.Skipped {
 		fmt.Fprintf(w, "  %s %s\n", p.yellow("! not read:"), s)
+	}
+
+	if len(res.Findings) == 0 && len(res.Skipped) > 0 {
+		fmt.Fprintf(w, "  %s\n\n", p.red("✖ Not clean: nothing found in what was read, but not everything was checked."))
+		return
 	}
 
 	if len(res.Findings) == 0 {

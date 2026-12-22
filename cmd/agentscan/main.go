@@ -160,6 +160,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		if res.HasFindings() {
 			return 1
 		}
+		if len(res.Skipped) > 0 {
+			return 2
+		}
 		return 0
 	}
 }

@@ -52,7 +52,8 @@ number.
 ### Target files
 
 Looked for at the root and in every directory below it (skipping `node_modules`,
-`vendor`, build output and `.git`):
+`vendor`, virtual environments and `.git`; nested repositories and submodules are
+checked too):
 
 ```
 .claude/settings.local.json   .claude/settings.json   .claude/{commands,skills,agents}/**.md
@@ -66,7 +67,8 @@ CLAUDE.md   CLAUDE.local.md   AGENTS.md   GEMINI.md   opencode.json
 Past commits on every branch are searched too, so a key that was committed and
 later deleted is still reported, marked *only in git*. Rewriting history is up to
 you; once the key is rotated, `--no-history` or `--exclude` silences it. In CI,
-check out with `fetch-depth: 0` or the history is not there to search.
+check out with `fetch-depth: 0`. A shallow clone has no history to search, so it
+exits `2` rather than reporting clean.
 
 ## Install
 
@@ -134,8 +136,8 @@ agentscan --version
 ```
 
 Exit codes: `0` clean, `1` findings, `2` usage/runtime error. Inside a git
-repository, `2` also means git could not be run, so a scan never reports clean
-without having checked tracking.
+repository, `2` also means something could not be checked (git would not run, a
+folder was unreadable, or the clone is shallow), so it is never reported as clean.
 
 ### Sample output
 
