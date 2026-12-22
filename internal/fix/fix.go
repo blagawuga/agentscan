@@ -66,11 +66,25 @@ func Run(opts Options) (int, error) {
 	}
 	fmt.Fprintf(out, "\n %s%s %s\n\n", p.bold(p.cyan("agentscan fix")), p.dim(tag), p.dim(root))
 
-	// Files flagged as tracked-in-git.
-	toUntrack := dedupe(findingsWithKind(res.Findings, scan.KindTracked))
+	failed := false
+
+	// Only local override files are untracked. Shared files such as CLAUDE.md
+	// or .mcp.json stay committed; a secret in one has to be replaced by hand.
+	var toUntrack, shared []string
+	for _, f := range dedupe(findingsWithKind(res.Findings, scan.KindTracked)) {
+		if scan.AlwaysGitignored[f] {
+			toUntrack = append(toUntrack, f)
+		} else {
+			shared = append(shared, f)
+		}
+	}
+	for _, f := range shared {
+		fmt.Fprintf(out, "  %s %s %s\n", p.yellow("!"), f,
+			p.dim("(left tracked: rotate the secret and replace it with an environment variable)"))
+	}
 
 	if len(toUntrack) == 0 {
-		fmt.Fprintf(out, "  %s %s\n", p.green("✔"), p.dim("no tracked agent-config files with findings."))
+		fmt.Fprintf(out, "  %s %s\n", p.green("✔"), p.dim("no local agent-config files to untrack."))
 	} else {
 		// 1. .gitignore entries
 		added, gerr := updateGitignore(root, toUntrack, opts.DryRun)
@@ -85,16 +99,15 @@ func Run(opts Options) (int, error) {
 		}
 
 		// 2. git rm --cached
-		gitRoot := res.GitRoot
-		if gitRoot == "" {
-			gitRoot, _ = gitcheck.RepoRoot(root)
-		}
 		for _, f := range toUntrack {
-			if gitRoot == "" {
+			if res.GitRoot == "" {
 				fmt.Fprintf(out, "  %s %s %s\n", p.yellow("!"), f, p.dim("(not a git repository — skipped)"))
 				continue
 			}
-			tracked, _ := gitcheck.IsTracked(gitRoot, f)
+			tracked, err := gitcheck.IsTracked(root, f)
+			if err != nil {
+				return 2, err
+			}
 			if !tracked {
 				fmt.Fprintf(out, "  %s %s %s\n", p.dim("•"), f, p.dim("(already untracked)"))
 				continue
@@ -103,8 +116,9 @@ func Run(opts Options) (int, error) {
 				fmt.Fprintf(out, "  %s %s\n", p.yellow("+ git rm --cached"), f)
 				continue
 			}
-			if err := gitcheck.RmCached(gitRoot, f); err != nil {
+			if err := gitcheck.RmCached(root, f); err != nil {
 				fmt.Fprintf(out, "  %s git rm --cached %s: %v\n", p.red("!"), f, err)
+				failed = true
 				continue
 			}
 			fmt.Fprintf(out, "  %s %s\n", p.green("✓ untracked"), f)
@@ -125,6 +139,9 @@ func Run(opts Options) (int, error) {
 
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "  %s\n\n", p.bold("Done. Review the diff, rotate any exposed credentials upstream, then commit."))
+	if failed {
+		return 2, nil
+	}
 	return 0, nil
 }
 

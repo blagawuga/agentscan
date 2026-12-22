@@ -16,7 +16,29 @@
       "identifier": "ghcr.io/blagawuga/agentscan:0.1.2",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "runtimeArguments": [
+        {
+          "type": "named",
+          "name": "--mount",
+          "value": "type=bind,src={repo_path},dst=/scan",
+          "isRequired": true,
+          "description": "Repository to scan, mounted into the container",
+          "variables": {
+            "repo_path": {
+              "isRequired": true,
+              "format": "filepath",
+              "description": "Absolute path of the repository to scan"
+            }
+          }
+        }
+      ],
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
     }
   ]
 }

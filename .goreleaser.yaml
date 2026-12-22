@@ -123,6 +123,8 @@ nfpms:
       - rpm
       - apk
     bindir: /usr/bin
+    dependencies:
+      - git
 
 # docker run ghcr.io/blagawuga/agentscan
 dockers:

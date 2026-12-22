@@ -5,10 +5,14 @@ package scan
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/blagawuga/agentscan/internal/gitcheck"
 	"github.com/blagawuga/agentscan/internal/patterns"
@@ -47,15 +51,17 @@ type Finding struct {
 	Redacted string `json:"redacted,omitempty"`
 	LineText string `json:"line_text,omitempty"`
 	Message  string `json:"message,omitempty"`
+
+	secret string // never serialised
 }
 
 // Result is the outcome of a scan.
 type Result struct {
-	Root      string    `json:"root"`
-	Scanned   int       `json:"scanned"`
-	Targets   []string  `json:"targets"`
-	Findings  []Finding `json:"findings"`
-	GitRoot   string    `json:"git_root,omitempty"`
+	Root     string    `json:"root"`
+	Scanned  int       `json:"scanned"`
+	Targets  []string  `json:"targets"`
+	Findings []Finding `json:"findings"`
+	GitRoot  string    `json:"git_root,omitempty"`
 }
 
 // HasFindings reports whether anything of note was found.
@@ -131,54 +137,73 @@ func Run(root string) (*Result, error) {
 	for _, rel := range TargetFiles {
 		abs := filepath.Join(absRoot, rel)
 		info, statErr := os.Stat(abs)
-		if statErr != nil || info.IsDir() {
+		if errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
+			continue
+		}
+		// A file we cannot read is not a clean file.
+		if statErr != nil {
+			return nil, statErr
+		}
+		if info.IsDir() {
 			continue
 		}
 		data, readErr := os.ReadFile(abs)
 		if readErr != nil {
-			continue
+			return nil, readErr
 		}
 		res.Scanned++
 		res.Findings = append(res.Findings, scanFile(rel, data)...)
 	}
 
-	// Tracked-in-git check.
-	gitRoot, gerr := gitcheck.RepoRoot(absRoot)
-	if gerr == nil {
-		res.GitRoot = gitRoot
+	// Tracked-in-git check. Outside a repository there is nothing to check, but
+	// inside one a git failure must stop the scan: reporting "clean" without
+	// having looked is worse than reporting nothing.
+	dir, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, err
 	}
-	for _, rel := range res.Targets {
-		abs := filepath.Join(absRoot, rel)
-		if _, err := os.Stat(abs); err != nil {
-			continue
+	if !gitcheck.InsideRepo(dir) {
+		sortFindings(res.Findings)
+		return res, nil
+	}
+	gitRoot, err := gitcheck.RepoRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot check git tracking: %w", err)
+	}
+	res.GitRoot = gitRoot
+	// Every target is checked, including ones no longer on disk: a deleted file
+	// can still be in the index or in history.
+	for _, rel := range TargetFiles {
+		tracked, err := gitcheck.IsTracked(dir, rel)
+		if err != nil {
+			return nil, fmt.Errorf("cannot check git tracking of %s: %w", rel, err)
 		}
-		if gitRoot == "" {
-			continue
-		}
-		gitRel, relErr := filepath.Rel(gitRoot, abs)
-		if relErr != nil {
-			continue
-		}
-		tracked, _ := gitcheck.IsTracked(gitRoot, gitRel)
 		if !tracked {
-			if inHist, _ := gitcheck.InHistory(gitRoot, gitRel); inHist {
-				tracked = true
+			if tracked, err = gitcheck.InHistory(dir, rel); err != nil {
+				return nil, fmt.Errorf("cannot check git history of %s: %w", rel, err)
 			}
 		}
 		if !tracked {
 			continue
 		}
-		// Every committed agent-config file is reported. Until 2026-12-12 this
-		// was gated on the file also being AlwaysGitignored or already having a
-		// detected secret, which meant a committed .mcp.json with no detected
-		// secret produced no output at all — the tool was silent on exactly the
-		// case it exists to catch. On a 52-repo sample it missed 28 of 43.
-		//
-		// A file that also holds a detected secret keeps the stronger message;
-		// the tracked finding is emitted either way.
-		msg := "tracked in git — should be gitignored"
-		if fileHasSecret(res.Findings, rel) {
+		// Most agent-config files (CLAUDE.md, .mcp.json, ...) are meant to be
+		// committed, so committing one is only a problem if it holds a secret.
+		// Local override files must never be committed at all.
+		// What matters is what git holds, which the working copy may not match.
+		hasSecret, err := committedSecret(dir, rel)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read committed %s: %w", rel, err)
+		}
+		var msg string
+		switch {
+		case AlwaysGitignored[rel] && hasSecret:
 			msg = "tracked in git and contains a secret — rotate the key, then gitignore"
+		case AlwaysGitignored[rel]:
+			msg = "tracked in git — should be gitignored"
+		case hasSecret:
+			msg = "committed with a secret — rotate the key and replace it with an environment variable"
+		default:
+			continue
 		}
 		res.Findings = append(res.Findings, Finding{
 			File:    rel,
@@ -191,16 +216,37 @@ func Run(root string) (*Result, error) {
 	return res, nil
 }
 
-func fileHasSecret(fs []Finding, rel string) bool {
-	for _, f := range fs {
-		if f.File == rel && f.Kind != KindTracked {
-			return true
+// committedSecret reports whether the staged or HEAD version of rel holds one.
+func committedSecret(dir, rel string) (bool, error) {
+	blobs, err := gitcheck.CommittedBlobs(dir, rel)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range blobs {
+		if len(scanFile(rel, b)) > 0 {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
+// scanFile returns the secrets in one file, with every one of them removed from
+// every line that is quoted back.
 func scanFile(rel string, data []byte) []Finding {
+	out := rawScan(rel, data)
+	secrets := make([]string, len(out))
+	for i, f := range out {
+		secrets[i] = f.secret
+	}
+	// Longest first, so a secret inside another cannot leave a tail behind.
+	sort.SliceStable(secrets, func(i, j int) bool { return len(secrets[i]) > len(secrets[j]) })
+	for i := range out {
+		out[i].LineText = redactLine(out[i].LineText, out[i].secret, secrets)
+	}
+	return out
+}
+
+func rawScan(rel string, data []byte) []Finding {
 	if strings.HasSuffix(rel, ".json") {
 		if fs, err := scanJSON(rel, data); err == nil {
 			return fs
@@ -230,7 +276,8 @@ func scanJSON(rel string, data []byte) ([]Finding, error) {
 				Pattern:  m.Name,
 				Path:     path,
 				Redacted: redact.Secret(m.Secret),
-				LineText: redactLine(raw, m.Secret),
+				LineText: raw,
+				secret:   m.Secret,
 			})
 		}
 	})
@@ -257,7 +304,8 @@ func scanLines(rel string, data []byte) []Finding {
 				Pattern:  m.Name,
 				Path:     table,
 				Redacted: redact.Secret(m.Secret),
-				LineText: redactLine(raw, m.Secret),
+				LineText: raw,
+				secret:   m.Secret,
 			})
 		}
 	}
@@ -270,17 +318,29 @@ func splitLines(data []byte) []string {
 	return strings.Split(string(data), "\n")
 }
 
-func redactLine(line, secret string) string {
-	if secret == "" {
-		return line
+// minReplace is the shortest secret that is substituted inside a line. Anything
+// shorter would rewrite ordinary text around it, so the line is withheld.
+const minReplace = 6
+
+func redactLine(line, own string, secrets []string) string {
+	const withheld = "(line withheld: could not redact safely)"
+	found := false
+	for _, secret := range secrets {
+		for _, form := range []string{secret, jsonEscape(secret)} {
+			if form == "" || !strings.Contains(line, form) {
+				continue
+			}
+			if len(form) < minReplace {
+				return withheld
+			}
+			line = strings.ReplaceAll(line, form, redact.Secret(secret))
+			found = found || secret == own
+		}
 	}
-	if strings.Contains(line, secret) {
-		return strings.Replace(line, secret, redact.Secret(secret), 1)
+	if !found {
+		return withheld
 	}
-	if esc := jsonEscape(secret); esc != secret && strings.Contains(line, esc) {
-		return strings.Replace(line, esc, redact.Secret(secret), 1)
-	}
-	return "(line withheld: could not redact safely)"
+	return line
 }
 
 func jsonEscape(s string) string {

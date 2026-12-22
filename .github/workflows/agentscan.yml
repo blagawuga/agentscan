@@ -1,7 +1,7 @@
 # Scan a repository's AI-agent config files for leaked secrets and unsafe git
 # tracking. Fails the job (exit 1) when anything is found.
 #
-# Reusable: add `uses: wugatools/agentscan/.github/workflows/agentscan.yml@main`
+# Reusable: add `uses: blagawuga/agentscan/.github/workflows/agentscan.yml@main`
 # to another repo's workflow, or copy this file into `.github/workflows/`.
 name: agentscan
 
@@ -34,3 +34,32 @@ jobs:
 
       - name: Unit and e2e tests
         run: go test ./...
+
+  image:
+    name: docker image
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      # release.yml only builds the image on a tag, so build and run it here too.
+      - name: Build image
+        run: |
+          mkdir img
+          CGO_ENABLED=0 go build -o img/agentscan ./cmd/agentscan
+          docker build -f Dockerfile.goreleaser -t agentscan:ci img
+
+      - name: A tracked local settings file must be found
+        run: |
+          repo=$(mktemp -d)
+          mkdir "$repo/.claude"
+          echo '{}' > "$repo/.claude/settings.local.json"
+          git -C "$repo" init -q
+          git -C "$repo" add -f .claude/settings.local.json
+          chmod -R a+rX "$repo"
+          code=0
+          docker run --rm -v "$repo:/scan" agentscan:ci /scan || code=$?
+          test "$code" -eq 1
