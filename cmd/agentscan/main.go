@@ -6,10 +6,12 @@
 //	agentscan [path]            scan a repo (default "."), exit 1 on findings
 //	agentscan --json [path]     machine-readable output
 //	agentscan fix [--dry-run]   remediate: gitignore, git rm --cached, deny rules
+//	agentscan mcp               serve the MCP tools over stdio
 //	agentscan --version
 package main
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"os"
@@ -18,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/blagawuga/agentscan/internal/fix"
+	"github.com/blagawuga/agentscan/internal/mcpserver"
 	"github.com/blagawuga/agentscan/internal/report"
 	"github.com/blagawuga/agentscan/internal/scan"
 )
@@ -60,6 +63,14 @@ func main() {
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && args[0] == "mcp" {
+		if err := mcpserver.Run(context.Background(), version); err != nil {
+			fmt.Fprintf(stderr, "agentscan: %v\n", err)
+			return 2
+		}
+		return 0
+	}
+
 	cmd := "scan"
 	rest := args
 	if len(rest) > 0 {
@@ -165,6 +176,7 @@ USAGE
   agentscan [path]            scan a repo (default "."), exit 1 on findings
   agentscan --json [path]     machine-readable output
   agentscan fix [--dry-run]   remediate: gitignore, git rm --cached, deny rules
+  agentscan mcp               serve the MCP tools over stdio
   agentscan --version         print version
 
 FLAGS

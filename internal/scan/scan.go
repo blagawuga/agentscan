@@ -5,10 +5,14 @@ package scan
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 
 	"github.com/blagawuga/agentscan/internal/gitcheck"
 	"github.com/blagawuga/agentscan/internal/patterns"
@@ -51,11 +55,11 @@ type Finding struct {
 
 // Result is the outcome of a scan.
 type Result struct {
-	Root      string    `json:"root"`
-	Scanned   int       `json:"scanned"`
-	Targets   []string  `json:"targets"`
-	Findings  []Finding `json:"findings"`
-	GitRoot   string    `json:"git_root,omitempty"`
+	Root     string    `json:"root"`
+	Scanned  int       `json:"scanned"`
+	Targets  []string  `json:"targets"`
+	Findings []Finding `json:"findings"`
+	GitRoot  string    `json:"git_root,omitempty"`
 }
 
 // HasFindings reports whether anything of note was found.
@@ -128,57 +132,73 @@ func Run(root string) (*Result, error) {
 
 	res := &Result{Root: absRoot, Targets: TargetFiles, Findings: []Finding{}}
 
+	// present holds the target files that exist on disk.
+	var present []string
 	for _, rel := range TargetFiles {
 		abs := filepath.Join(absRoot, rel)
 		info, statErr := os.Stat(abs)
-		if statErr != nil || info.IsDir() {
+		if errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
+			continue
+		}
+		// A file we cannot read is not a clean file.
+		if statErr != nil {
+			return nil, statErr
+		}
+		if info.IsDir() {
 			continue
 		}
 		data, readErr := os.ReadFile(abs)
 		if readErr != nil {
-			continue
+			return nil, readErr
 		}
+		present = append(present, rel)
 		res.Scanned++
 		res.Findings = append(res.Findings, scanFile(rel, data)...)
 	}
 
-	// Tracked-in-git check.
-	gitRoot, gerr := gitcheck.RepoRoot(absRoot)
-	if gerr == nil {
-		res.GitRoot = gitRoot
+	// Tracked-in-git check. Outside a repository there is nothing to check, but
+	// inside one a git failure must stop the scan: reporting "clean" without
+	// having looked is worse than reporting nothing.
+	dir, err := filepath.EvalSymlinks(absRoot)
+	if err != nil {
+		return nil, err
 	}
-	for _, rel := range res.Targets {
-		abs := filepath.Join(absRoot, rel)
-		if _, err := os.Stat(abs); err != nil {
-			continue
+	if !gitcheck.InsideRepo(dir) {
+		sortFindings(res.Findings)
+		return res, nil
+	}
+	gitRoot, err := gitcheck.RepoRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("cannot check git tracking: %w", err)
+	}
+	res.GitRoot = gitRoot
+	for _, rel := range present {
+		tracked, err := gitcheck.IsTracked(dir, rel)
+		if err != nil {
+			return nil, fmt.Errorf("cannot check git tracking of %s: %w", rel, err)
 		}
-		if gitRoot == "" {
-			continue
-		}
-		gitRel, relErr := filepath.Rel(gitRoot, abs)
-		if relErr != nil {
-			continue
-		}
-		tracked, _ := gitcheck.IsTracked(gitRoot, gitRel)
 		if !tracked {
-			if inHist, _ := gitcheck.InHistory(gitRoot, gitRel); inHist {
-				tracked = true
+			if tracked, err = gitcheck.InHistory(dir, rel); err != nil {
+				return nil, fmt.Errorf("cannot check git history of %s: %w", rel, err)
 			}
 		}
 		if !tracked {
 			continue
 		}
-		// Every committed agent-config file is reported. Until 2026-12-12 this
-		// was gated on the file also being AlwaysGitignored or already having a
-		// detected secret, which meant a committed .mcp.json with no detected
-		// secret produced no output at all — the tool was silent on exactly the
-		// case it exists to catch. On a 52-repo sample it missed 28 of 43.
-		//
-		// A file that also holds a detected secret keeps the stronger message;
-		// the tracked finding is emitted either way.
-		msg := "tracked in git — should be gitignored"
-		if fileHasSecret(res.Findings, rel) {
+		// Most agent-config files (CLAUDE.md, .mcp.json, ...) are meant to be
+		// committed, so committing one is only a problem if it holds a secret.
+		// Local override files must never be committed at all.
+		hasSecret := fileHasSecret(res.Findings, rel)
+		var msg string
+		switch {
+		case AlwaysGitignored[rel] && hasSecret:
 			msg = "tracked in git and contains a secret — rotate the key, then gitignore"
+		case AlwaysGitignored[rel]:
+			msg = "tracked in git — should be gitignored"
+		case hasSecret:
+			msg = "committed with a secret — rotate the key and replace it with an environment variable"
+		default:
+			continue
 		}
 		res.Findings = append(res.Findings, Finding{
 			File:    rel,

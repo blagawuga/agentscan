@@ -1,6 +1,10 @@
 # Publishes a Dockerfile for goreleaser's `dockers:` block.
 # The binary is injected by goreleaser as /agentscan — do not build it here.
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM alpine:3
+
+# git is needed for the tracked-in-git check. The scanned repository is mounted
+# from the host and owned by another user, which git refuses unless told it is safe.
+RUN apk add --no-cache git && git config --system --add safe.directory '*'
 
 # Required by the MCP registry: identifies which registry entry this image backs.
 LABEL io.modelcontextprotocol.server.name="dev.wuga/agentscan"
@@ -8,5 +12,6 @@ LABEL org.opencontainers.image.source="https://github.com/blagawuga/agentscan"
 LABEL org.opencontainers.image.description="Find secrets your AI coding agent wrote into your repo's config files."
 
 COPY agentscan /usr/local/bin/agentscan
-USER nonroot:nonroot
+USER 65532:65532
+WORKDIR /scan
 ENTRYPOINT ["/usr/local/bin/agentscan"]

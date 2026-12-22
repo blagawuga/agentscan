@@ -5,17 +5,45 @@ package gitcheck
 import (
 	"bytes"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 )
+
+// git builds a git command that runs in dir. Paths given to it are relative to
+// dir, so callers never have to translate them to the repository root (which
+// breaks on symlinked paths). core.fsmonitor is forced off because the scanned
+// repository may be untrusted and that setting names a program to execute.
+func git(dir string, args ...string) *exec.Cmd {
+	return exec.Command("git", append([]string{"-C", dir, "-c", "core.fsmonitor=false"}, args...)...)
+}
+
+// InsideRepo reports whether dir or one of its parents holds a .git entry. It
+// does not run git, so it tells "not a repository" apart from "git is missing or
+// refused to answer".
+func InsideRepo(dir string) bool {
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			return true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
+}
 
 // RepoRoot returns the absolute top-level directory of the git work tree that
 // contains dir, or an error if dir is not inside a repository.
 func RepoRoot(dir string) (string, error) {
-	cmd := exec.Command("git", "-C", dir, "rev-parse", "--show-toplevel")
+	cmd := git(dir, "rev-parse", "--show-toplevel")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", err
+		return "", &GitError{err: err, stderr: strings.TrimSpace(stderr.String())}
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -26,7 +54,7 @@ func IsTracked(root, rel string) (bool, error) {
 	if root == "" {
 		return false, nil
 	}
-	cmd := exec.Command("git", "-C", root, "ls-files", "--error-unmatch", "--", rel)
+	cmd := git(root, "ls-files", "--error-unmatch", "--", rel)
 	cmd.Stderr = io.Discard
 	if err := cmd.Run(); err != nil {
 		if _, ok := err.(*exec.ExitError); ok {
@@ -43,22 +71,19 @@ func InHistory(root, rel string) (bool, error) {
 	if root == "" {
 		return false, nil
 	}
-	cmd := exec.Command("git", "-C", root, "log", "--all", "--full-history", "--oneline", "--", rel)
+	cmd := git(root, "log", "--all", "--full-history", "--oneline", "--", rel)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		if _, ok := err.(*exec.ExitError); ok {
-			return false, nil
-		}
-		return false, err
+		return false, &GitError{err: err, stderr: strings.TrimSpace(stderr.String())}
 	}
 	return len(bytes.TrimSpace(out)) > 0, nil
 }
 
 // RmCached runs `git rm --cached` for rel, leaving the working-tree file intact.
 func RmCached(root, rel string) error {
-	cmd := exec.Command("git", "-C", root, "rm", "--cached", "--quiet", "--", rel)
+	cmd := git(root, "rm", "--cached", "--quiet", "--", rel)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {

@@ -102,14 +102,6 @@ func cleanRepo(t *testing.T) string {
 	if err := os.WriteFile(filepath.Join(dir, "mcp.json"), []byte(body), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A repo is only "clean" if the agent config is untracked as well as
-	// secret-free. Since 2026-12-12 a committed config is itself a finding,
-	// which is the point — before that fix the tool was silent on exactly this
-	// case. Gitignoring the directory makes this a genuinely clean repo.
-	gi := "# agent config holds plaintext credentials by design\n.windsurf/\n"
-	if err := os.WriteFile(filepath.Join(dst, ".gitignore"), []byte(gi), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	git(t, dst, "init", "-q")
 	git(t, dst, "add", "-A")
 	return dst
@@ -184,7 +176,6 @@ var wantFindings = []string{
 	".mcp.json|connstring|Connection string with credentials|mcpServers.postgres.args[2]|sup3r-s3*** (15 chars)",
 	".mcp.json|secret|Anthropic API key|mcpServers.search.args[1]|sk-ant-a*** (47 chars)",
 	".mcp.json|tracked",
-	".windsurf/mcp.json|tracked",
 	"AGENTS.md|secret|GitHub OAuth token||gho_0123*** (40 chars)",
 	"AGENTS.md|tracked",
 	"CLAUDE.md|connstring|Connection string with credentials||hunter2h*** (14 chars)",
@@ -312,11 +303,11 @@ func TestCLIJSONAndExitCode(t *testing.T) {
 	if doc.Tool != "agentscan" || !semverVersion.MatchString(doc.Version) {
 		t.Errorf("bad header: %+v", doc)
 	}
-	if len(doc.Findings) != 20 {
-		t.Errorf("findings = %d, want 20", len(doc.Findings))
+	if len(doc.Findings) != 19 {
+		t.Errorf("findings = %d, want 19", len(doc.Findings))
 	}
 	s := doc.Summary
-	if s.Secrets != 9 || s.ConnStrings != 2 || s.PrivateKeys != 1 || s.Tracked != 8 {
+	if s.Secrets != 9 || s.ConnStrings != 2 || s.PrivateKeys != 1 || s.Tracked != 7 {
 		t.Errorf("summary = %+v", s)
 	}
 }
@@ -398,18 +389,22 @@ func TestFixRemediates(t *testing.T) {
 		t.Fatalf("fix exit = %d\n%s%s", r.code, r.stdout, r.stderr)
 	}
 
-	// 1. .gitignore got the entries.
+	// 1. Only the local settings file is ignored and untracked.
 	gi := string(mustRead(t, filepath.Join(repo, ".gitignore")))
-	for _, want := range []string{".claude/settings.local.json", ".mcp.json", "CLAUDE.md"} {
-		if !strings.Contains(gi, want) {
-			t.Errorf(".gitignore missing %q\n%s", want, gi)
-		}
+	if !strings.Contains(gi, ".claude/settings.local.json") {
+		t.Errorf(".gitignore missing settings.local.json\n%s", gi)
+	}
+	if out := strings.TrimSpace(git(t, repo, "ls-files", "--", ".claude/settings.local.json")); out != "" {
+		t.Errorf("settings.local.json still tracked: %q", out)
 	}
 
-	// 2. Files were untracked.
-	for _, f := range []string{".claude/settings.local.json", ".mcp.json", "CLAUDE.md"} {
-		if out := strings.TrimSpace(git(t, repo, "ls-files", "--", f)); out != "" {
-			t.Errorf("%s still tracked: %q", f, out)
+	// 2. Files a team shares stay tracked, even when they hold a secret.
+	for _, f := range []string{".claude/settings.json", ".mcp.json", "CLAUDE.md", "AGENTS.md"} {
+		if strings.Contains(gi, f+"\n") {
+			t.Errorf(".gitignore should not list %q\n%s", f, gi)
+		}
+		if strings.TrimSpace(git(t, repo, "ls-files", "--", f)) == "" {
+			t.Errorf("%s was untracked", f)
 		}
 	}
 
@@ -433,15 +428,9 @@ func TestFixRemediates(t *testing.T) {
 		t.Errorf("raw secret still present in settings.local.json")
 	}
 
-	// 4. Re-scan: identity-in-git findings are gone.
-	res, err := scan.Run(repo)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, f := range res.Findings {
-		if f.Kind == scan.KindTracked {
-			t.Errorf("still flagged as tracked after fix: %s", f.File)
-		}
+	// 4. Re-scan: the local settings file is no longer in the index.
+	if out := git(t, repo, "ls-files", "--", ".claude/settings.local.json"); out != "" {
+		t.Errorf("settings.local.json back in index: %q", out)
 	}
 }
 

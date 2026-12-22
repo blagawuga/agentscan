@@ -17,9 +17,10 @@ secrets and unsafe git tracking, and then remediates what it can safely.
 
 ## Why this exists
 
-`gitleaks` and `TruffleHog` scan source code and commit history for credential
-shapes. They are good at that. They do **not** parse the structures that AI
-agents invent:
+`gitleaks` and `TruffleHog` are general secret scanners and will read these files
+too; run them as well, since they know many more key formats than `agentscan`
+does today. What `agentscan` adds is the structure AI agents invent and the
+question of whether a file should be in git at all:
 
 * `permissions.allow[]` entries that hold whole shell commands, e.g.
   `Bash(curl -H "Authorization: Bearer sk_live_…")`
@@ -39,8 +40,9 @@ number.
    blocks, connection strings with an embedded password
    (`postgres://user:pass@host`), and generic `password=` / `token=` / `secret=`
    assignments.
-2. **Tracked-but-should-be-gitignored** files: is the file in `git ls-files`
-   (index) or anywhere in `git log --all --full-history`? If so it is flagged.
+2. **Git tracking**: `.claude/settings.local.json` is flagged if it is in the
+   index or anywhere in history. The other files are meant to be shared, so they
+   are flagged only when a committed one holds a secret.
 3. **Never prints the full secret.** Every value is redacted to
    `prefix*** (N chars)` — e.g. `sk_live_*** (24 chars)`.
 
@@ -76,7 +78,7 @@ Requires Go 1.27+ to build. No runtime dependencies, no network calls, no teleme
 
 ## Use it as an MCP server
 
-So your agent can check itself. Add to `claude_desktop_config.json`, `.mcp.json`,
+So your agent can check itself (`agentscan-mcp`, or `agentscan mcp`). Add to `claude_desktop_config.json`, `.mcp.json`,
 or the equivalent for Cursor / Codex:
 
 ```json
@@ -114,7 +116,9 @@ agentscan fix [--dry-run]   # remediate safely
 agentscan --version
 ```
 
-Exit codes: `0` clean, `1` findings, `2` usage/runtime error.
+Exit codes: `0` clean, `1` findings, `2` usage/runtime error. Inside a git
+repository, `2` also means git could not be run, so a scan never reports clean
+without having checked tracking.
 
 ### Sample output
 
@@ -137,8 +141,9 @@ Exit codes: `0` clean, `1` findings, `2` usage/runtime error.
 
 ### `agentscan fix`
 
-For each file flagged as tracked, `fix` writes a `.gitignore` entry and runs
-`git rm --cached` (the working-tree file is left in place). For a permission
+If `.claude/settings.local.json` is tracked, `fix` adds it to `.gitignore` and runs
+`git rm --cached` (the working-tree file is left in place). Shared files such as
+`CLAUDE.md` or `.mcp.json` are never untracked; replace any secret in them by hand. For a permission
 rule that recorded a raw secret inside `permissions.allow`, it moves the rule to
 `permissions.deny`, replaces the secret with `${AGENTSCAN_REDACTED}`, and records
 a note under a top-level `//agentscan` key. **Every action is printed**, and raw
