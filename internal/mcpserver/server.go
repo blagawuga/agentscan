@@ -155,6 +155,9 @@ func trackedHandler(ctx context.Context, req *mcp.CallToolRequest, args trackedA
 	}
 	var b strings.Builder
 	switch {
+	case (tracked || inHist) && !scan.AlwaysGitignored[rel]:
+		fmt.Fprintf(&b, "%s is committed or was. Shared config files are meant to be committed; "+
+			"run scan_agent_configs to see whether it holds a secret.\n", rel)
 	case tracked && inHist:
 		fmt.Fprintf(&b, "%s is tracked in git AND present in history. Rotate any credential it holds — "+
 			"`git rm --cached` stops the bleeding but does not remove it from past commits.\n", rel)

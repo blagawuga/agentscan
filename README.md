@@ -12,8 +12,7 @@ secrets and unsafe git tracking, and then remediates what it can safely.
 
 > Context: Apiiro reported finding 104,185 exposed copies of agent configuration
 > files across 103,617 public repositories, 1,122 of which contained live
-> secrets. These files are not source code, so source-focused secret scanners
-> do not look at them.
+> secrets.
 
 ## Why this exists
 
@@ -68,13 +67,14 @@ scoop bucket add blagawuga https://github.com/blagawuga/scoop-bucket
 scoop install agentscan
 
 # Docker
+# add --user "$(id -u)" if your config files are readable only by you
 docker run --rm -v "$PWD:/scan" ghcr.io/blagawuga/agentscan /scan
 ```
 
 Prebuilt binaries for Linux, macOS and Windows (amd64/arm64), plus `.deb`, `.rpm`
 and `.apk`, are on the releases page.
 
-Requires Go 1.27+ to build. No runtime dependencies, no network calls, no telemetry.
+Requires Go 1.27+ to build. Needs `git` on the `PATH` to check tracking. No network calls, no telemetry.
 
 ## Use it as an MCP server
 

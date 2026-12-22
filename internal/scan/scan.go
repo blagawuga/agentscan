@@ -132,8 +132,6 @@ func Run(root string) (*Result, error) {
 
 	res := &Result{Root: absRoot, Targets: TargetFiles, Findings: []Finding{}}
 
-	// present holds the target files that exist on disk.
-	var present []string
 	for _, rel := range TargetFiles {
 		abs := filepath.Join(absRoot, rel)
 		info, statErr := os.Stat(abs)
@@ -151,7 +149,6 @@ func Run(root string) (*Result, error) {
 		if readErr != nil {
 			return nil, readErr
 		}
-		present = append(present, rel)
 		res.Scanned++
 		res.Findings = append(res.Findings, scanFile(rel, data)...)
 	}
@@ -172,7 +169,9 @@ func Run(root string) (*Result, error) {
 		return nil, fmt.Errorf("cannot check git tracking: %w", err)
 	}
 	res.GitRoot = gitRoot
-	for _, rel := range present {
+	// Every target is checked, including ones no longer on disk: a deleted file
+	// can still be in the index or in history.
+	for _, rel := range TargetFiles {
 		tracked, err := gitcheck.IsTracked(dir, rel)
 		if err != nil {
 			return nil, fmt.Errorf("cannot check git tracking of %s: %w", rel, err)
@@ -188,7 +187,11 @@ func Run(root string) (*Result, error) {
 		// Most agent-config files (CLAUDE.md, .mcp.json, ...) are meant to be
 		// committed, so committing one is only a problem if it holds a secret.
 		// Local override files must never be committed at all.
-		hasSecret := fileHasSecret(res.Findings, rel)
+		// What matters is what git holds, which the working copy may not match.
+		hasSecret, err := committedSecret(dir, rel)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read committed %s: %w", rel, err)
+		}
 		var msg string
 		switch {
 		case AlwaysGitignored[rel] && hasSecret:
@@ -211,13 +214,18 @@ func Run(root string) (*Result, error) {
 	return res, nil
 }
 
-func fileHasSecret(fs []Finding, rel string) bool {
-	for _, f := range fs {
-		if f.File == rel && f.Kind != KindTracked {
-			return true
+// committedSecret reports whether the staged or HEAD version of rel holds one.
+func committedSecret(dir, rel string) (bool, error) {
+	blobs, err := gitcheck.CommittedBlobs(dir, rel)
+	if err != nil {
+		return false, err
+	}
+	for _, b := range blobs {
+		if len(scanFile(rel, b)) > 0 {
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func scanFile(rel string, data []byte) []Finding {

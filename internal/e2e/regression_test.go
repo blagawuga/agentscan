@@ -91,3 +91,33 @@ func TestCLIServesMCP(t *testing.T) {
 		t.Errorf("tools = %d, want 2", len(res.Tools))
 	}
 }
+
+func TestSecretOnlyInGitIsStillFound(t *testing.T) {
+	bin := buildBinary(t)
+	key := "sk_" + "live_" + "abcdefghijklmnop1234"
+	repo := repoWith(t, map[string]string{"CLAUDE.md": "key " + key + "\n"})
+	if err := os.WriteFile(filepath.Join(repo, "CLAUDE.md"), []byte("clean\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r := runCLI(t, bin, repo)
+	if r.code != 1 || strings.Contains(r.stdout, key) {
+		t.Errorf("exit = %d, want 1 without the raw key\n%s", r.code, r.stdout)
+	}
+	if err := os.Remove(filepath.Join(repo, "CLAUDE.md")); err != nil {
+		t.Fatal(err)
+	}
+	if r := runCLI(t, bin, repo); r.code != 1 {
+		t.Errorf("deleted file: exit = %d, want 1\n%s", r.code, r.stdout)
+	}
+}
+
+func TestBrokenIndexIsAnErrorNotClean(t *testing.T) {
+	bin := buildBinary(t)
+	repo := repoWith(t, map[string]string{".claude/settings.local.json": `{}`})
+	if err := os.WriteFile(filepath.Join(repo, ".git", "index"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := runCLI(t, bin, repo); r.code != 2 {
+		t.Errorf("exit = %d, want 2\n%s", r.code, r.stdout)
+	}
+}

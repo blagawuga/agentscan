@@ -66,6 +66,8 @@ func Run(opts Options) (int, error) {
 	}
 	fmt.Fprintf(out, "\n %s%s %s\n\n", p.bold(p.cyan("agentscan fix")), p.dim(tag), p.dim(root))
 
+	failed := false
+
 	// Only local override files are untracked. Shared files such as CLAUDE.md
 	// or .mcp.json stay committed; a secret in one has to be replaced by hand.
 	var toUntrack, shared []string
@@ -116,6 +118,7 @@ func Run(opts Options) (int, error) {
 			}
 			if err := gitcheck.RmCached(root, f); err != nil {
 				fmt.Fprintf(out, "  %s git rm --cached %s: %v\n", p.red("!"), f, err)
+				failed = true
 				continue
 			}
 			fmt.Fprintf(out, "  %s %s\n", p.green("✓ untracked"), f)
@@ -136,6 +139,9 @@ func Run(opts Options) (int, error) {
 
 	fmt.Fprintln(out)
 	fmt.Fprintf(out, "  %s\n\n", p.bold("Done. Review the diff, rotate any exposed credentials upstream, then commit."))
+	if failed {
+		return 2, nil
+	}
 	return 0, nil
 }
 
