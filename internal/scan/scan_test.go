@@ -77,17 +77,15 @@ func TestScanJSONRedacts(t *testing.T) {
 	}
 }
 
-func TestTargetFilesList(t *testing.T) {
-	want := []string{
-		".claude/settings.local.json", ".claude/settings.json", ".mcp.json",
-		".cursor/mcp.json", ".codex/config.toml", "CLAUDE.md", "AGENTS.md", ".windsurf/mcp.json",
+func TestIsTarget(t *testing.T) {
+	for _, rel := range []string{"CLAUDE.md", "apps/web/.mcp.json", ".claude/skills/a/SKILL.md", ".cursor/rules/x.mdc"} {
+		if !IsTarget(rel) {
+			t.Errorf("IsTarget(%q) = false", rel)
+		}
 	}
-	if len(TargetFiles) != len(want) {
-		t.Fatalf("target list length %d != %d", len(TargetFiles), len(want))
-	}
-	for i := range want {
-		if TargetFiles[i] != want[i] {
-			t.Errorf("target[%d] = %q, want %q", i, TargetFiles[i], want[i])
+	for _, rel := range []string{"README.md", "xCLAUDE.md", "mcp.json", ".claude/skills/a/run.sh"} {
+		if IsTarget(rel) {
+			t.Errorf("IsTarget(%q) = true", rel)
 		}
 	}
 }

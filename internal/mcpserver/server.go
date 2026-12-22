@@ -39,6 +39,7 @@ type scanOutput struct {
 	Findings []scan.Finding `json:"findings"`
 	Summary  summary        `json:"summary"`
 	Verdict  string         `json:"verdict"`
+	Skipped  []string       `json:"skipped,omitempty"`
 }
 
 func tally(res *scan.Result) summary {
@@ -87,13 +88,18 @@ func scanHandler(ctx context.Context, req *mcp.CallToolRequest, args scanArgs) (
 		Scanned:  res.Scanned,
 		Findings: res.Findings,
 		Summary:  tally(res),
+		Skipped:  res.Skipped,
 	}
 	if out.Findings == nil {
 		out.Findings = []scan.Finding{}
 	}
 
 	var b strings.Builder
-	if !res.HasFindings() {
+	if !res.HasFindings() && len(res.Skipped) > 0 {
+		out.Verdict = "incomplete"
+		fmt.Fprintf(&b, "incomplete: nothing found in what was read, but not checked: %s\n",
+			strings.Join(res.Skipped, "; "))
+	} else if !res.HasFindings() {
 		out.Verdict = "clean"
 		fmt.Fprintf(&b, "clean: scanned %d agent-config file(s) in %s, nothing leaked.\n",
 			res.Scanned, res.Root)
@@ -105,12 +111,15 @@ func scanHandler(ctx context.Context, req *mcp.CallToolRequest, args scanArgs) (
 			"and the agent records approved commands verbatim — so a token in one is a real token.\n\n")
 		for _, f := range res.Findings {
 			if f.Kind == scan.KindTracked {
-				fmt.Fprintf(&b, "  %s: tracked in git — should be gitignored\n", f.File)
+				fmt.Fprintf(&b, "  %s: %s\n", f.File, f.Message)
 				continue
 			}
 			loc := f.Path
 			if loc == "" {
 				loc = fmt.Sprintf("line %d", f.Line)
+			}
+			if f.InHistory {
+				loc += ", only in git"
 			}
 			fmt.Fprintf(&b, "  %s:%d  %s (%s)\n", f.File, f.Line, f.Pattern, loc)
 			if f.Redacted != "" {
@@ -119,6 +128,9 @@ func scanHandler(ctx context.Context, req *mcp.CallToolRequest, args scanArgs) (
 		}
 		b.WriteString("\nAnything already committed must be rotated, not just deleted: " +
 			"removing a file does not remove it from git history.\n")
+		if len(res.Skipped) > 0 {
+			fmt.Fprintf(&b, "Not checked: %s\n", strings.Join(res.Skipped, "; "))
+		}
 		b.WriteString("A human must run `agentscan fix` to remediate — this tool does not modify files.\n")
 	}
 
@@ -155,7 +167,7 @@ func trackedHandler(ctx context.Context, req *mcp.CallToolRequest, args trackedA
 	}
 	var b strings.Builder
 	switch {
-	case (tracked || inHist) && !scan.AlwaysGitignored[rel]:
+	case (tracked || inHist) && !scan.IsLocalOnly(rel):
 		fmt.Fprintf(&b, "%s is committed or was. Shared config files are meant to be committed; "+
 			"run scan_agent_configs to see whether it holds a secret.\n", rel)
 	case tracked && inHist:

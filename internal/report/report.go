@@ -33,6 +33,7 @@ type Document struct {
 	Scanned  int            `json:"targets_scanned"`
 	Findings []scan.Finding `json:"findings"`
 	Summary  Summary        `json:"summary"`
+	Skipped  []string       `json:"skipped,omitempty"`
 }
 
 type painter struct{ on bool }
@@ -90,6 +91,7 @@ func renderJSON(w io.Writer, version string, res *scan.Result) {
 		Scanned:  res.Scanned,
 		Findings: res.Findings,
 		Summary:  summarize(res),
+		Skipped:  res.Skipped,
 	}
 	if doc.Findings == nil {
 		doc.Findings = []scan.Finding{}
@@ -104,10 +106,17 @@ func renderHuman(w io.Writer, version string, res *scan.Result, opts Options) {
 	sum := summarize(res)
 
 	fmt.Fprintf(w, "\n %s %s\n", p.bold(p.cyan("agentscan v"+version)), p.dim("— AI agent config scanner"))
-	fmt.Fprintf(w, " %s %s   %s %d   %s %d\n\n",
+	fmt.Fprintf(w, " %s %s   %s %d\n\n",
 		p.dim("repo:"), res.Root,
-		p.dim("targets:"), len(scan.TargetFiles),
 		p.dim("scanned:"), res.Scanned)
+	for _, s := range res.Skipped {
+		fmt.Fprintf(w, "  %s %s\n", p.yellow("! not read:"), s)
+	}
+
+	if len(res.Findings) == 0 && len(res.Skipped) > 0 {
+		fmt.Fprintf(w, "  %s\n\n", p.red("✖ Not clean: nothing found in what was read, but not everything was checked."))
+		return
+	}
 
 	if len(res.Findings) == 0 {
 		fmt.Fprintf(w, "  %s %s\n\n", p.green("✔"), p.green("No leaked secrets or unsafe git tracking found."))
@@ -128,10 +137,14 @@ func renderHuman(w io.Writer, version string, res *scan.Result, opts Options) {
 			if f.Line > 0 {
 				loc = fmt.Sprintf("L%d", f.Line)
 			}
+			path := f.Path
+			if f.InHistory {
+				path = strings.TrimSpace(path + " (only in git)")
+			}
 			fmt.Fprintf(w, "    %s  %s %s\n",
 				p.dim(fmt.Sprintf("%-5s", loc)),
 				p.red(fmt.Sprintf("%-32s", f.Pattern)),
-				p.dim(f.Path))
+				p.dim(path))
 			fmt.Fprintf(w, "           %s %s\n", p.red("↳"), p.red(f.Redacted))
 			if f.LineText != "" {
 				fmt.Fprintf(w, "           %s\n", p.dim("› "+strings.TrimSpace(f.LineText)))

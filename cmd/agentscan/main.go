@@ -86,6 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		dryRun     bool
 		colorMode  = "auto"
 		positional []string
+		scanOpts   scan.Options
 	)
 	for i := 0; i < len(rest); i++ {
 		a := rest[i]
@@ -94,6 +95,17 @@ func run(args []string, stdout, stderr io.Writer) int {
 			jsonOut = true
 		case a == "--dry-run":
 			dryRun = true
+		case a == "--no-history":
+			scanOpts.NoHistory = true
+		case a == "--exclude":
+			if i+1 >= len(rest) {
+				fmt.Fprintf(stderr, "agentscan: --exclude needs a path\n")
+				return 2
+			}
+			i++
+			scanOpts.Exclude = append(scanOpts.Exclude, rest[i])
+		case strings.HasPrefix(a, "--exclude="):
+			scanOpts.Exclude = append(scanOpts.Exclude, strings.TrimPrefix(a, "--exclude="))
 		case a == "--no-color":
 			colorMode = "never"
 		case a == "--color":
@@ -132,14 +144,14 @@ func run(args []string, stdout, stderr io.Writer) int {
 		usage(stdout)
 		return 0
 	case "fix":
-		code, err := fix.Run(fix.Options{Root: path, DryRun: dryRun, Out: stdout, Color: color})
+		code, err := fix.Run(fix.Options{Root: path, DryRun: dryRun, Out: stdout, Color: color, Scan: scanOpts})
 		if err != nil {
 			fmt.Fprintf(stderr, "agentscan: %v\n", err)
 			return 2
 		}
 		return code
 	default:
-		res, err := scan.Run(path)
+		res, err := scan.RunWith(path, scanOpts)
 		if err != nil {
 			fmt.Fprintf(stderr, "agentscan: %v\n", err)
 			return 2
@@ -147,6 +159,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 		report.Render(stdout, version, res, report.Options{Color: color, JSON: jsonOut})
 		if res.HasFindings() {
 			return 1
+		}
+		if len(res.Skipped) > 0 {
+			return 2
 		}
 		return 0
 	}
@@ -183,10 +198,15 @@ FLAGS
   --json              emit JSON instead of human output
   --color MODE        auto | always | never
   --no-color          same as --color never
+  --exclude PATH      skip a path under the root (repeatable)
+  --no-history        check only the index and HEAD, not past commits
 
-TARGET FILES
-  .claude/settings.local.json  .claude/settings.json  .mcp.json
-  .cursor/mcp.json  .codex/config.toml  CLAUDE.md  AGENTS.md  .windsurf/mcp.json
+TARGET FILES (at any depth)
+  .claude/{settings.json,settings.local.json,commands,skills,agents}
+  .mcp.json  .cursor/{mcp.json,rules}  .cursorrules  .vscode/mcp.json
+  CLAUDE.md  CLAUDE.local.md  AGENTS.md  GEMINI.md  .gemini/settings.json
+  .codex/config.toml  .windsurf/mcp.json  .kiro/settings/mcp.json  .roo/mcp.json
+  .amazonq/mcp.json  opencode.json  .github/copilot-instructions.md
 
 EXIT CODES
   0 clean   1 findings   2 usage or runtime error
