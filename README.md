@@ -33,25 +33,40 @@ number.
 
 ## What it checks
 
-1. **Leaked secrets** in any string value of the target files:
-   Stripe `sk_live_`/`sk_test_`, AWS `AKIA…`, GitHub `ghp_`/`gho_`/`github_pat_`,
-   OpenAI `sk-…`, Anthropic `sk-ant-…`, Slack `xox[bap]-…`, `BEGIN … PRIVATE KEY`
-   blocks, connection strings with an embedded password
-   (`postgres://user:pass@host`), and generic `password=` / `token=` / `secret=`
-   assignments.
-2. **Git tracking**: `.claude/settings.local.json` is flagged if it is in the
-   index or anywhere in history. The other files are meant to be shared, so they
-   are flagged only when a committed one holds a secret.
+1. **Leaked secrets** in the target files:
+   * provider keys: Stripe, AWS, GitHub, GitLab, npm, OpenAI, Anthropic, Google,
+     Hugging Face, SendGrid, Slack tokens and webhooks, JSON Web Tokens, private
+     key blocks
+   * passwords inside commands: `curl -u`, `sshpass -p`, `mysql -p`,
+     `redis-cli -a`, `docker login -p`, `echo … | sudo -S`, `--token`/`--password`
+     flags, `Bearer` headers, connection strings
+   * values filed under a credential name, such as `env.BRAVE_API_KEY`, and
+     generic `password=` / `token=` assignments
+2. **Git tracking**: `.claude/settings.local.json` and `CLAUDE.local.md` are
+   flagged if they are in the index or anywhere in history. The other files are
+   meant to be shared, so they are flagged only when a committed one holds a
+   secret.
 3. **Never prints the full secret.** Every value is redacted to
    `prefix*** (N chars)` — e.g. `sk_live_*** (24 chars)`.
 
 ### Target files
 
+Looked for at the root and in every directory below it (skipping `node_modules`,
+`vendor`, build output and `.git`):
+
 ```
-.claude/settings.local.json   .claude/settings.json   .mcp.json
-.cursor/mcp.json              .codex/config.toml      CLAUDE.md
-AGENTS.md                     .windsurf/mcp.json
+.claude/settings.local.json   .claude/settings.json   .claude/{commands,skills,agents}/**.md
+CLAUDE.md   CLAUDE.local.md   AGENTS.md   GEMINI.md   opencode.json
+.mcp.json   .cursor/mcp.json  .cursor/rules/**        .cursorrules
+.vscode/mcp.json   .windsurf/mcp.json   .kiro/settings/mcp.json
+.roo/mcp.json      .amazonq/mcp.json    .gemini/settings.json
+.codex/config.toml            .github/copilot-instructions.md
 ```
+
+Past commits on every branch are searched too, so a key that was committed and
+later deleted is still reported, marked *only in git*. Rewriting history is up to
+you; once the key is rotated, `--no-history` or `--exclude` silences it. In CI,
+check out with `fetch-depth: 0` or the history is not there to search.
 
 ## Install
 
@@ -113,6 +128,8 @@ your real config.
 agentscan [path]            # scan (default: ".")   exit 1 if findings
 agentscan --json [path]     # machine-readable output
 agentscan fix [--dry-run]   # remediate safely
+agentscan --exclude testdata  # skip a path (repeatable)
+agentscan --no-history      # check only the index and HEAD
 agentscan --version
 ```
 
@@ -124,7 +141,7 @@ without having checked tracking.
 
 ```
  agentscan v0.1.0 — AI agent config scanner
- repo: /path/to/repo   targets: 8   scanned: 8
+ repo: /path/to/repo   scanned: 8
 
   .claude/settings.local.json
     L5     Stripe live secret key           permissions.allow[1]
@@ -153,14 +170,15 @@ secrets are only ever shown redacted.
 
 ## Scope and limits (read this)
 
-`agentscan` is a focused v0.1, not a general secret scanner. Known gaps:
+`agentscan` covers agent config, not your whole tree. Known gaps:
 
 * **Pattern-based only.** No entropy analysis. It will miss secret formats it
-  does not have a rule for, and secrets split across multiple strings.
-* **Only the eight target files** are scanned. It does not touch `.env`, shell
-  history, CI config, or the rest of the tree.
+  does not have a rule for, and secrets split across multiple strings. General
+  scanners such as gitleaks know many more formats.
+* **Only the target files above** are scanned. It does not touch `.env`, shell
+  history, chat transcripts, CI config, or files in your home directory.
 * **The generic `password=` / `token=` rule is intentionally broad** and can be
-  noisy on prose. Specific provider rules win ties, but review generic hits.
+  noisy on documentation. Specific rules win ties, but review generic hits.
 * **`fix` does not rewrite git history.** A secret already pushed is still in
   the history. After running `fix`, treat every reported credential as
   compromised and rotate it upstream — `fix` only stops the bleed.

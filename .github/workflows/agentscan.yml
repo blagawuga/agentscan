@@ -30,7 +30,7 @@ jobs:
         run: make build
 
       - name: Scan repository
-        run: ./bin/agentscan --color=never .
+        run: ./bin/agentscan --color=never --exclude testdata .
 
       - name: Unit and e2e tests
         run: go test ./...

@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"syscall"
@@ -18,25 +19,6 @@ import (
 	"github.com/blagawuga/agentscan/internal/patterns"
 	"github.com/blagawuga/agentscan/internal/redact"
 )
-
-// TargetFiles are the agent-config surfaces agentscan knows about, relative to
-// the scan root.
-var TargetFiles = []string{
-	".claude/settings.local.json",
-	".claude/settings.json",
-	".mcp.json",
-	".cursor/mcp.json",
-	".codex/config.toml",
-	"CLAUDE.md",
-	"AGENTS.md",
-	".windsurf/mcp.json",
-}
-
-// AlwaysGitignored lists files that are local overrides and must never be
-// committed, regardless of their contents.
-var AlwaysGitignored = map[string]bool{
-	".claude/settings.local.json": true,
-}
 
 // Finding kinds beyond the pattern kinds.
 const KindTracked = "tracked"
@@ -51,6 +33,18 @@ type Finding struct {
 	Redacted string `json:"redacted,omitempty"`
 	LineText string `json:"line_text,omitempty"`
 	Message  string `json:"message,omitempty"`
+	// InHistory marks a secret that git still holds but the file on disk does not.
+	InHistory bool `json:"in_history,omitempty"`
+
+	secret string // never serialised; used to tell versions apart
+}
+
+// Options controls a scan.
+type Options struct {
+	// Exclude lists paths, relative to the root, that are not scanned.
+	Exclude []string
+	// NoHistory limits the git checks to the index and HEAD.
+	NoHistory bool
 }
 
 // Result is the outcome of a scan.
@@ -60,6 +54,8 @@ type Result struct {
 	Targets  []string  `json:"targets"`
 	Findings []Finding `json:"findings"`
 	GitRoot  string    `json:"git_root,omitempty"`
+	// Skipped lists what could not be read, so "clean" is never read as complete.
+	Skipped []string `json:"skipped,omitempty"`
 }
 
 // HasFindings reports whether anything of note was found.
@@ -74,9 +70,15 @@ type Match struct {
 	End    int
 }
 
+var plainWord = regexp.MustCompile(`^[A-Za-z]+$`)
+
 // MatchSecrets returns non-overlapping secret matches in s. More specific
 // patterns win ties; earlier patterns win exact spans.
-func MatchSecrets(s string) []Match {
+func MatchSecrets(s string) []Match { return matchSecrets(s, false) }
+
+// matchSecrets is MatchSecrets with a stricter generic rule for prose, where
+// "token: string" and the like are common.
+func matchSecrets(s string, prose bool) []Match {
 	var all []Match
 	for _, p := range patterns.Patterns {
 		for _, loc := range p.Re.FindAllStringSubmatchIndex(s, -1) {
@@ -90,7 +92,8 @@ func MatchSecrets(s string) []Match {
 			secret := s[start:end]
 			// Documentation is full of credential-shaped strings. Reporting
 			// `your-api-key` in a README is how a scanner gets uninstalled.
-			if patterns.IsPlaceholder(secret) {
+			word := prose && p.Name == "Inline credential" && plainWord.MatchString(secret)
+			if patterns.IsPlaceholder(secret) || word || (p.Strict && !patterns.LooksRandom(secret)) {
 				continue
 			}
 			all = append(all, Match{
@@ -124,16 +127,28 @@ func MatchSecrets(s string) []Match {
 }
 
 // Run scans root and returns all findings.
-func Run(root string) (*Result, error) {
+func Run(root string) (*Result, error) { return RunWith(root, Options{}) }
+
+// RunWith scans root with options.
+func RunWith(root string, opts Options) (*Result, error) {
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
+	if info, err := os.Stat(absRoot); err != nil {
+		return nil, err
+	} else if !info.IsDir() {
+		return nil, fmt.Errorf("%s is not a directory", root)
+	}
 
-	res := &Result{Root: absRoot, Targets: TargetFiles, Findings: []Finding{}}
+	res := &Result{Root: absRoot, Targets: []string{}, Findings: []Finding{}}
 
-	for _, rel := range TargetFiles {
-		abs := filepath.Join(absRoot, rel)
+	files, unreadable := discover(absRoot, opts.Exclude)
+	res.Skipped = unreadable
+	// onDisk holds the secrets the working copy has, per file.
+	onDisk := map[string]map[string]bool{}
+	for _, rel := range files {
+		abs := filepath.Join(absRoot, filepath.FromSlash(rel))
 		info, statErr := os.Stat(abs)
 		if errors.Is(statErr, fs.ErrNotExist) || errors.Is(statErr, syscall.ENOTDIR) {
 			continue
@@ -142,90 +157,123 @@ func Run(root string) (*Result, error) {
 		if statErr != nil {
 			return nil, statErr
 		}
-		if info.IsDir() {
+		if !info.Mode().IsRegular() {
 			continue
 		}
 		data, readErr := os.ReadFile(abs)
 		if readErr != nil {
 			return nil, readErr
 		}
+		res.Targets = append(res.Targets, rel)
 		res.Scanned++
-		res.Findings = append(res.Findings, scanFile(rel, data)...)
+		onDisk[rel] = map[string]bool{}
+		for _, f := range scanFile(rel, data) {
+			onDisk[rel][f.secret] = true
+			res.Findings = append(res.Findings, f)
+		}
 	}
 
-	// Tracked-in-git check. Outside a repository there is nothing to check, but
-	// inside one a git failure must stop the scan: reporting "clean" without
-	// having looked is worse than reporting nothing.
-	dir, err := filepath.EvalSymlinks(absRoot)
-	if err != nil {
+	if err := checkGit(res, opts, onDisk); err != nil {
 		return nil, err
 	}
-	if !gitcheck.InsideRepo(dir) {
-		sortFindings(res.Findings)
-		return res, nil
-	}
-	gitRoot, err := gitcheck.RepoRoot(dir)
+	sortFindings(res.Findings)
+	return res, nil
+}
+
+// checkGit reports what git holds. Outside a repository there is nothing to
+// check, but inside one a git failure must stop the scan: reporting "clean"
+// without having looked is worse than reporting nothing.
+func checkGit(res *Result, opts Options, onDisk map[string]map[string]bool) error {
+	// Git does not see through a symlinked working directory on every platform.
+	dir, err := filepath.EvalSymlinks(res.Root)
 	if err != nil {
-		return nil, fmt.Errorf("cannot check git tracking: %w", err)
+		return err
 	}
-	res.GitRoot = gitRoot
-	// Every target is checked, including ones no longer on disk: a deleted file
-	// can still be in the index or in history.
-	for _, rel := range TargetFiles {
-		tracked, err := gitcheck.IsTracked(dir, rel)
-		if err != nil {
-			return nil, fmt.Errorf("cannot check git tracking of %s: %w", rel, err)
-		}
-		if !tracked {
-			if tracked, err = gitcheck.InHistory(dir, rel); err != nil {
-				return nil, fmt.Errorf("cannot check git history of %s: %w", rel, err)
+	if !gitcheck.InsideRepo(dir) {
+		return nil
+	}
+	if res.GitRoot, err = gitcheck.RepoRoot(dir); err != nil {
+		return fmt.Errorf("cannot check git tracking: %w", err)
+	}
+
+	staged, err := gitcheck.Staged(dir, pathspecs())
+	if err != nil {
+		return fmt.Errorf("cannot check git tracking: %w", err)
+	}
+	var past gitcheck.Blobs
+	if opts.NoHistory {
+		past, err = gitcheck.Head(dir)
+	} else {
+		past, err = gitcheck.History(dir, pathspecs())
+	}
+	if err != nil {
+		return fmt.Errorf("cannot check git history: %w", err)
+	}
+
+	// Every version of every target git holds, in the index or in commits.
+	versions := map[string][]string{}
+	var ids []string
+	for _, blobs := range []gitcheck.Blobs{staged, past} {
+		for rel, list := range blobs {
+			if IsTarget(rel) && !excluded(rel, opts.Exclude) {
+				versions[rel] = append(versions[rel], list...)
+				ids = append(ids, list...)
 			}
 		}
-		if !tracked {
-			continue
+	}
+	if len(versions) == 0 {
+		return nil
+	}
+	contents, err := gitcheck.Contents(dir, ids)
+	if err != nil {
+		return fmt.Errorf("cannot read committed files: %w", err)
+	}
+
+	rels := make([]string, 0, len(versions))
+	for rel := range versions {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	for _, rel := range rels {
+		hasSecret, missing := false, false
+		seen := map[string]bool{}
+		for _, id := range versions[rel] {
+			data, ok := contents[id]
+			if !ok {
+				missing = true
+				continue
+			}
+			for _, f := range scanFile(rel, data) {
+				hasSecret = true
+				if onDisk[rel][f.secret] || seen[f.secret] {
+					continue
+				}
+				seen[f.secret] = true
+				f.InHistory = true
+				res.Findings = append(res.Findings, f)
+			}
 		}
-		// Most agent-config files (CLAUDE.md, .mcp.json, ...) are meant to be
-		// committed, so committing one is only a problem if it holds a secret.
-		// Local override files must never be committed at all.
-		// What matters is what git holds, which the working copy may not match.
-		hasSecret, err := committedSecret(dir, rel)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read committed %s: %w", rel, err)
+		if missing {
+			res.Skipped = append(res.Skipped, rel+" (some versions are not in this clone)")
 		}
+
+		// Most agent-config files are meant to be committed, so committing one
+		// is only a problem if it holds a secret. Local override files must
+		// never be committed at all.
 		var msg string
 		switch {
-		case AlwaysGitignored[rel] && hasSecret:
+		case IsLocalOnly(rel) && hasSecret:
 			msg = "tracked in git and contains a secret — rotate the key, then gitignore"
-		case AlwaysGitignored[rel]:
+		case IsLocalOnly(rel):
 			msg = "tracked in git — should be gitignored"
 		case hasSecret:
 			msg = "committed with a secret — rotate the key and replace it with an environment variable"
 		default:
 			continue
 		}
-		res.Findings = append(res.Findings, Finding{
-			File:    rel,
-			Kind:    KindTracked,
-			Message: msg,
-		})
+		res.Findings = append(res.Findings, Finding{File: rel, Kind: KindTracked, Message: msg})
 	}
-
-	sortFindings(res.Findings)
-	return res, nil
-}
-
-// committedSecret reports whether the staged or HEAD version of rel holds one.
-func committedSecret(dir, rel string) (bool, error) {
-	blobs, err := gitcheck.CommittedBlobs(dir, rel)
-	if err != nil {
-		return false, err
-	}
-	for _, b := range blobs {
-		if len(scanFile(rel, b)) > 0 {
-			return true, nil
-		}
-	}
-	return false, nil
+	return nil
 }
 
 func scanFile(rel string, data []byte) []Finding {
@@ -237,11 +285,31 @@ func scanFile(rel string, data []byte) []Finding {
 	return scanLines(rel, data)
 }
 
+func isProse(rel string) bool {
+	return strings.HasSuffix(rel, ".md") || strings.HasSuffix(rel, ".mdc") || strings.HasSuffix(rel, ".cursorrules")
+}
+
+// lastKey returns the object key a JSON path ends in, ignoring array indexes.
+func lastKey(path string) string {
+	for strings.HasSuffix(path, "]") {
+		path = path[:strings.LastIndex(path, "[")]
+	}
+	return path[strings.LastIndex(path, ".")+1:]
+}
+
 func scanJSON(rel string, data []byte) ([]Finding, error) {
 	var out []Finding
 	lines := splitLines(data)
+	prev := ""
 	err := walkJSON(data, func(path, val string, end int) {
 		ms := MatchSecrets(val)
+		// The name may be the JSON key, or the flag before this argument.
+		flag := strings.HasPrefix(prev, "--") && patterns.IsSecretKey(strings.TrimPrefix(prev, "--")) &&
+			strings.HasSuffix(path, "]")
+		prev = val
+		if len(ms) == 0 && (flag || patterns.IsSecretKey(lastKey(path))) && patterns.IsKeyedSecret(val) {
+			ms = []Match{{Name: "Credential setting", Kind: patterns.KindSecret, Secret: val, End: len(val)}}
+		}
 		if len(ms) == 0 {
 			return
 		}
@@ -259,6 +327,7 @@ func scanJSON(rel string, data []byte) ([]Finding, error) {
 				Path:     path,
 				Redacted: redact.Secret(m.Secret),
 				LineText: redactLine(raw, m.Secret),
+				secret:   m.Secret,
 			})
 		}
 	})
@@ -277,7 +346,7 @@ func scanLines(rel string, data []byte) []Finding {
 		if strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]") {
 			table = strings.Trim(trimmed, "[]")
 		}
-		for _, m := range MatchSecrets(raw) {
+		for _, m := range matchSecrets(raw, isProse(rel)) {
 			out = append(out, Finding{
 				File:     rel,
 				Line:     i + 1,
@@ -286,6 +355,7 @@ func scanLines(rel string, data []byte) []Finding {
 				Path:     table,
 				Redacted: redact.Secret(m.Secret),
 				LineText: redactLine(raw, m.Secret),
+				secret:   m.Secret,
 			})
 		}
 	}

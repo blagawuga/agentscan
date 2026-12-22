@@ -29,6 +29,7 @@ type Options struct {
 	DryRun bool
 	Out    io.Writer
 	Color  bool
+	Scan   scan.Options
 }
 
 type painter struct{ on bool }
@@ -49,7 +50,7 @@ func (p painter) dim(s string) string    { return p.c("\x1b[2m", s) }
 
 // Run performs remediation and returns the process exit code.
 func Run(opts Options) (int, error) {
-	res, err := scan.Run(opts.Root)
+	res, err := scan.RunWith(opts.Root, opts.Scan)
 	if err != nil {
 		return 2, err
 	}
@@ -72,7 +73,7 @@ func Run(opts Options) (int, error) {
 	// or .mcp.json stay committed; a secret in one has to be replaced by hand.
 	var toUntrack, shared []string
 	for _, f := range dedupe(findingsWithKind(res.Findings, scan.KindTracked)) {
-		if scan.AlwaysGitignored[f] {
+		if scan.IsLocalOnly(f) {
 			toUntrack = append(toUntrack, f)
 		} else {
 			shared = append(shared, f)
@@ -159,7 +160,7 @@ func sortedFiles(fs []scan.Finding) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, f := range fs {
-		if f.Kind == scan.KindTracked || seen[f.File] {
+		if f.Kind == scan.KindTracked || f.InHistory || seen[f.File] {
 			continue
 		}
 		seen[f.File] = true

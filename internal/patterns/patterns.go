@@ -56,6 +56,9 @@ func IsPlaceholder(v string) bool {
 		strings.HasPrefix(s, "{{") || strings.HasPrefix(s, "<") {
 		return true
 	}
+	if reference.MatchString(s) {
+		return true
+	}
 	// A redaction or an ellipsis, not a value.
 	if strings.Trim(s, ".*-_") == "" {
 		return true
@@ -87,6 +90,8 @@ type Pattern struct {
 	Kind     string
 	Re       *regexp.Regexp
 	ValueGrp int
+	// Strict rules also require the value to look generated (see LooksRandom).
+	Strict bool
 }
 
 // Patterns is ordered most-specific first; ties in overlap resolution are

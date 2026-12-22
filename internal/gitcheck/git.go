@@ -40,44 +40,6 @@ func output(cmd *exec.Cmd) ([]byte, error) {
 	return out, nil
 }
 
-// CommittedBlobs returns the content of rel as staged and as in HEAD, leaving
-// out whichever does not exist. It reads raw objects, so no filters run.
-func CommittedBlobs(dir, rel string) ([][]byte, error) {
-	var ids []string
-	// "<mode> <object> <stage>\t<path>"
-	staged, err := output(git(dir, "ls-files", "-s", "--", rel))
-	if err != nil {
-		return nil, err
-	}
-	for _, line := range strings.Split(string(staged), "\n") {
-		if f := strings.Fields(line); len(f) > 1 {
-			ids = append(ids, f[1])
-		}
-	}
-	if _, err := output(git(dir, "rev-parse", "-q", "--verify", "HEAD")); err == nil {
-		// "<mode> blob <object>\t<path>"
-		head, err := output(git(dir, "ls-tree", "HEAD", "--", rel))
-		if err != nil {
-			return nil, err
-		}
-		if f := strings.Fields(string(head)); len(f) > 2 && f[1] == "blob" {
-			ids = append(ids, f[2])
-		}
-	} else if !exitedOne(err) {
-		return nil, err
-	}
-
-	var out [][]byte
-	for _, id := range ids {
-		blob, err := output(git(dir, "cat-file", "blob", id))
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, blob)
-	}
-	return out, nil
-}
-
 // InsideRepo reports whether dir or one of its parents holds a .git entry. It
 // does not run git, so it tells "not a repository" apart from "git is missing or
 // refused to answer".

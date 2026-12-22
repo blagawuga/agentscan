@@ -155,7 +155,7 @@ func trackedHandler(ctx context.Context, req *mcp.CallToolRequest, args trackedA
 	}
 	var b strings.Builder
 	switch {
-	case (tracked || inHist) && !scan.AlwaysGitignored[rel]:
+	case (tracked || inHist) && !scan.IsLocalOnly(rel):
 		fmt.Fprintf(&b, "%s is committed or was. Shared config files are meant to be committed; "+
 			"run scan_agent_configs to see whether it holds a secret.\n", rel)
 	case tracked && inHist:
