@@ -76,12 +76,9 @@ func Describe(dir string) (common string, shallow bool, err error) {
 // RepoRoot returns the absolute top-level directory of the git work tree that
 // contains dir, or an error if dir is not inside a repository.
 func RepoRoot(dir string) (string, error) {
-	cmd := git(dir, "rev-parse", "--show-toplevel")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := output(git(dir, "rev-parse", "--show-toplevel"))
 	if err != nil {
-		return "", &GitError{err: err, stderr: strings.TrimSpace(stderr.String())}
+		return "", err
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -109,25 +106,17 @@ func InHistory(root, rel string) (bool, error) {
 	if root == "" {
 		return false, nil
 	}
-	cmd := git(root, "rev-list", "--all", "--full-history", "--max-count=1", "--", rel)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	out, err := output(git(root, "rev-list", "--all", "--full-history", "--max-count=1", "--", rel))
 	if err != nil {
-		return false, &GitError{err: err, stderr: strings.TrimSpace(stderr.String())}
+		return false, err
 	}
 	return len(bytes.TrimSpace(out)) > 0, nil
 }
 
 // RmCached runs `git rm --cached` for rel, leaving the working-tree file intact.
 func RmCached(root, rel string) error {
-	cmd := git(root, "rm", "--cached", "--quiet", "--", rel)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return &GitError{err: err, stderr: strings.TrimSpace(stderr.String())}
-	}
-	return nil
+	_, err := output(git(root, "rm", "--cached", "--quiet", "--", rel))
+	return err
 }
 
 // GitError carries git's stderr alongside the process error.

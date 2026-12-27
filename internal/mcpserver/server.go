@@ -25,43 +25,13 @@ type trackedArgs struct {
 	File string `json:"file" jsonschema:"file path relative to the repository root, e.g. .claude/settings.local.json"`
 }
 
-type summary struct {
-	Secrets           int `json:"secrets"`
-	ConnectionStrings int `json:"connection_strings"`
-	PrivateKeys       int `json:"private_keys"`
-	TrackedInGit      int `json:"tracked_in_git"`
-	FilesWithFindings int `json:"files_with_findings"`
-}
-
 type scanOutput struct {
 	Root     string         `json:"root"`
 	Scanned  int            `json:"files_scanned"`
 	Findings []scan.Finding `json:"findings"`
-	Summary  summary        `json:"summary"`
+	Summary  scan.Summary   `json:"summary"`
 	Verdict  string         `json:"verdict"`
 	Skipped  []string       `json:"skipped,omitempty"`
-}
-
-func tally(res *scan.Result) summary {
-	var s summary
-	files := map[string]bool{}
-	for _, f := range res.Findings {
-		switch f.Kind {
-		case "secret":
-			s.Secrets++
-		case "connstring":
-			s.ConnectionStrings++
-		case "private_key":
-			s.PrivateKeys++
-		case scan.KindTracked:
-			s.TrackedInGit++
-		}
-		if f.Kind != scan.KindTracked {
-			files[f.File] = true
-		}
-	}
-	s.FilesWithFindings = len(files)
-	return s
 }
 
 func scanHandler(ctx context.Context, req *mcp.CallToolRequest, args scanArgs) (*mcp.CallToolResult, any, error) {
@@ -87,60 +57,72 @@ func scanHandler(ctx context.Context, req *mcp.CallToolRequest, args scanArgs) (
 		Root:     res.Root,
 		Scanned:  res.Scanned,
 		Findings: res.Findings,
-		Summary:  tally(res),
+		Summary:  res.Summary(),
 		Skipped:  res.Skipped,
 	}
-	if out.Findings == nil {
-		out.Findings = []scan.Finding{}
+
+	switch {
+	case res.HasFindings():
+		out.Verdict = "findings"
+	case len(res.Skipped) > 0:
+		out.Verdict = "incomplete"
+	default:
+		out.Verdict = "clean"
+	}
+	return textAndJSON(describe(res, out), out), out, nil
+}
+
+// describe explains a scan to the agent that asked for it.
+func describe(res *scan.Result, out scanOutput) string {
+	switch out.Verdict {
+	case "incomplete":
+		return fmt.Sprintf("incomplete: nothing found in what was read, but not checked: %s\n",
+			strings.Join(res.Skipped, "; "))
+	case "clean":
+		return fmt.Sprintf("clean: scanned %d agent-config file(s) in %s, nothing leaked.\n",
+			res.Scanned, res.Root)
 	}
 
 	var b strings.Builder
-	if !res.HasFindings() && len(res.Skipped) > 0 {
-		out.Verdict = "incomplete"
-		fmt.Fprintf(&b, "incomplete: nothing found in what was read, but not checked: %s\n",
-			strings.Join(res.Skipped, "; "))
-	} else if !res.HasFindings() {
-		out.Verdict = "clean"
-		fmt.Fprintf(&b, "clean: scanned %d agent-config file(s) in %s, nothing leaked.\n",
-			res.Scanned, res.Root)
-	} else {
-		out.Verdict = "findings"
-		fmt.Fprintf(&b, "%d finding(s) across %d agent-config file(s) in %s\n\n",
-			len(res.Findings), out.Summary.FilesWithFindings, res.Root)
-		b.WriteString("Secrets are shown redacted. These files are read by AI coding agents, " +
-			"and the agent records approved commands verbatim — so a token in one is a real token.\n\n")
-		for _, f := range res.Findings {
-			if f.Kind == scan.KindTracked {
-				fmt.Fprintf(&b, "  %s: %s\n", f.File, f.Message)
-				continue
-			}
-			loc := f.Path
-			if loc == "" {
-				loc = fmt.Sprintf("line %d", f.Line)
-			}
-			if f.InHistory {
-				loc += ", only in git"
-			}
-			fmt.Fprintf(&b, "  %s:%d  %s (%s)\n", f.File, f.Line, f.Pattern, loc)
-			if f.Redacted != "" {
-				fmt.Fprintf(&b, "      %s\n", f.Redacted)
-			}
+	fmt.Fprintf(&b, "%d finding(s) across %d agent-config file(s) in %s\n\n",
+		len(res.Findings), out.Summary.Files, res.Root)
+	b.WriteString("Secrets are shown redacted. These files are read by AI coding agents, " +
+		"and the agent records approved commands verbatim — so a token in one is a real token.\n\n")
+	for _, f := range res.Findings {
+		if f.Kind == scan.KindTracked {
+			fmt.Fprintf(&b, "  %s: %s\n", f.File, f.Message)
+			continue
 		}
-		b.WriteString("\nAnything already committed must be rotated, not just deleted: " +
-			"removing a file does not remove it from git history.\n")
-		if len(res.Skipped) > 0 {
-			fmt.Fprintf(&b, "Not checked: %s\n", strings.Join(res.Skipped, "; "))
+		loc := f.Path
+		if loc == "" {
+			loc = fmt.Sprintf("line %d", f.Line)
 		}
-		b.WriteString("A human must run `agentscan fix` to remediate — this tool does not modify files.\n")
+		if f.InHistory {
+			loc += ", only in git"
+		}
+		fmt.Fprintf(&b, "  %s:%d  %s (%s)\n", f.File, f.Line, f.Pattern, loc)
+		if f.Redacted != "" {
+			fmt.Fprintf(&b, "      %s\n", f.Redacted)
+		}
 	}
+	b.WriteString("\nAnything already committed must be rotated, not just deleted: " +
+		"removing a file does not remove it from git history.\n")
+	if len(res.Skipped) > 0 {
+		fmt.Fprintf(&b, "Not checked: %s\n", strings.Join(res.Skipped, "; "))
+	}
+	b.WriteString("A human must run `agentscan fix` to remediate — this tool does not modify files.\n")
+	return b.String()
+}
 
+// textAndJSON returns the explanation first and the raw result after it.
+func textAndJSON(text string, out any) *mcp.CallToolResult {
 	js, _ := json.MarshalIndent(out, "", "  ")
 	return &mcp.CallToolResult{
 		Content: []mcp.Content{
-			&mcp.TextContent{Text: b.String()},
+			&mcp.TextContent{Text: text},
 			&mcp.TextContent{Text: string(js)},
 		},
-	}, out, nil
+	}
 }
 
 func trackedHandler(ctx context.Context, req *mcp.CallToolRequest, args trackedArgs) (*mcp.CallToolResult, any, error) {
@@ -182,13 +164,7 @@ func trackedHandler(ctx context.Context, req *mcp.CallToolRequest, args trackedA
 	default:
 		fmt.Fprintf(&b, "%s is neither tracked nor in history.\n", rel)
 	}
-	js, _ := json.MarshalIndent(out, "", "  ")
-	return &mcp.CallToolResult{
-		Content: []mcp.Content{
-			&mcp.TextContent{Text: b.String()},
-			&mcp.TextContent{Text: string(js)},
-		},
-	}, out, nil
+	return textAndJSON(b.String(), out), out, nil
 }
 
 // Run serves the MCP tools over stdio until the client disconnects.

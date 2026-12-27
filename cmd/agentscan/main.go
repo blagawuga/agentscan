@@ -12,12 +12,13 @@ package main
 
 import (
 	"context"
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
 	"regexp"
 	"runtime/debug"
-	"strings"
 
 	"github.com/blagawuga/agentscan/internal/fix"
 	"github.com/blagawuga/agentscan/internal/mcpserver"
@@ -82,52 +83,44 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	var (
-		jsonOut    bool
-		dryRun     bool
-		colorMode  = "auto"
-		positional []string
-		scanOpts   scan.Options
+		jsonOut, dryRun, showVersion bool
+		colorMode                    = "auto"
+		positional                   []string
+		scanOpts                     scan.Options
 	)
-	for i := 0; i < len(rest); i++ {
-		a := rest[i]
-		switch {
-		case a == "--json":
-			jsonOut = true
-		case a == "--dry-run":
-			dryRun = true
-		case a == "--no-history":
-			scanOpts.NoHistory = true
-		case a == "--exclude":
-			if i+1 >= len(rest) {
-				fmt.Fprintf(stderr, "agentscan: --exclude needs a path\n")
-				return 2
-			}
-			i++
-			scanOpts.Exclude = append(scanOpts.Exclude, rest[i])
-		case strings.HasPrefix(a, "--exclude="):
-			scanOpts.Exclude = append(scanOpts.Exclude, strings.TrimPrefix(a, "--exclude="))
-		case a == "--no-color":
-			colorMode = "never"
-		case a == "--color":
-			if i+1 < len(rest) {
-				i++
-				colorMode = rest[i]
-			}
-		case strings.HasPrefix(a, "--color="):
-			colorMode = strings.TrimPrefix(a, "--color=")
-		case a == "-h" || a == "--help":
+	fs := flag.NewFlagSet("agentscan", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // errors are printed below, with our own usage
+	fs.BoolVar(&jsonOut, "json", false, "")
+	fs.BoolVar(&dryRun, "dry-run", false, "")
+	fs.BoolVar(&scanOpts.NoHistory, "no-history", false, "")
+	fs.Func("exclude", "", func(path string) error {
+		scanOpts.Exclude = append(scanOpts.Exclude, path)
+		return nil
+	})
+	fs.StringVar(&colorMode, "color", colorMode, "")
+	fs.BoolFunc("no-color", "", func(string) error { colorMode = "never"; return nil })
+	fs.BoolVar(&showVersion, "version", false, "")
+	fs.BoolVar(&showVersion, "v", false, "")
+
+	// The flag package stops at the first path, so parse again after it.
+	for ; ; rest = fs.Args()[1:] {
+		err := fs.Parse(rest)
+		if errors.Is(err, flag.ErrHelp) {
 			usage(stdout)
 			return 0
-		case a == "-v" || a == "--version":
-			fmt.Fprintf(stdout, "agentscan %s\n", version)
-			return 0
-		case strings.HasPrefix(a, "-"):
-			fmt.Fprintf(stderr, "agentscan: unknown flag %q\n\n", a)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "agentscan: %v\n\n", err)
 			usage(stderr)
 			return 2
-		default:
-			positional = append(positional, a)
 		}
+		if fs.NArg() == 0 {
+			break
+		}
+		positional = append(positional, fs.Arg(0))
+	}
+	if showVersion {
+		cmd = "version"
 	}
 
 	path := "."
