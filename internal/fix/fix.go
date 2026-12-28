@@ -12,9 +12,11 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/blagawuga/agentscan/internal/ansi"
 	"github.com/blagawuga/agentscan/internal/gitcheck"
 	"github.com/blagawuga/agentscan/internal/redact"
 	"github.com/blagawuga/agentscan/internal/scan"
@@ -32,164 +34,123 @@ type Options struct {
 	Scan   scan.Options
 }
 
-type painter struct{ on bool }
-
-func (p painter) c(code, s string) string {
-	if !p.on {
-		return s
-	}
-	return code + s + "\x1b[0m"
-}
-
-func (p painter) red(s string) string    { return p.c("\x1b[31m", s) }
-func (p painter) yellow(s string) string { return p.c("\x1b[33m", s) }
-func (p painter) green(s string) string  { return p.c("\x1b[32m", s) }
-func (p painter) cyan(s string) string   { return p.c("\x1b[36m", s) }
-func (p painter) bold(s string) string   { return p.c("\x1b[1m", s) }
-func (p painter) dim(s string) string    { return p.c("\x1b[2m", s) }
-
 // Run performs remediation and returns the process exit code.
 func Run(opts Options) (int, error) {
 	res, err := scan.RunWith(opts.Root, opts.Scan)
 	if err != nil {
 		return 2, err
 	}
-	root, err := filepath.Abs(opts.Root)
-	if err != nil {
-		return 2, err
-	}
-	p := painter{opts.Color}
+	p := ansi.Painter{On: opts.Color}
 	out := opts.Out
 
 	tag := ""
 	if opts.DryRun {
 		tag = " [dry-run]"
 	}
-	fmt.Fprintf(out, "\n %s%s %s\n\n", p.bold(p.cyan("agentscan fix")), p.dim(tag), p.dim(root))
-
-	failed := false
+	fmt.Fprintf(out, "\n %s%s %s\n\n", p.Bold(p.Cyan("agentscan fix")), p.Dim(tag), p.Dim(res.Root))
 
 	for _, s := range res.Skipped {
-		fmt.Fprintf(out, "  %s not checked: %s\n", p.yellow("!"), s)
+		fmt.Fprintf(out, "  %s not checked: %s\n", p.Yellow("!"), s)
+	}
+
+	// Findings are sorted by file, so Compact is enough to list each file once.
+	var toUntrack, shared, withSecrets []string
+	for _, f := range res.Findings {
+		switch {
+		case f.Kind != scan.KindTracked:
+			if !f.InHistory {
+				withSecrets = append(withSecrets, f.File)
+			}
+		case scan.IsLocalOnly(f.File):
+			toUntrack = append(toUntrack, f.File)
+		default:
+			shared = append(shared, f.File)
+		}
 	}
 
 	// Only local override files are untracked. Shared files such as CLAUDE.md
 	// or .mcp.json stay committed; a secret in one has to be replaced by hand.
-	var toUntrack, shared []string
-	for _, f := range dedupe(findingsWithKind(res.Findings, scan.KindTracked)) {
-		if scan.IsLocalOnly(f) {
-			toUntrack = append(toUntrack, f)
-		} else {
-			shared = append(shared, f)
-		}
-	}
-	for _, f := range shared {
-		fmt.Fprintf(out, "  %s %s %s\n", p.yellow("!"), f,
-			p.dim("(left tracked: rotate the secret and replace it with an environment variable)"))
+	for _, f := range slices.Compact(shared) {
+		fmt.Fprintf(out, "  %s %s %s\n", p.Yellow("!"), f,
+			p.Dim("(left tracked: rotate the secret and replace it with an environment variable)"))
 	}
 
+	failed := false
 	if len(toUntrack) == 0 {
-		fmt.Fprintf(out, "  %s %s\n", p.green("✔"), p.dim("no local agent-config files to untrack."))
+		fmt.Fprintf(out, "  %s %s\n", p.Green("✔"), p.Dim("no local agent-config files to untrack."))
 	} else {
-		// 1. .gitignore entries
-		added, gerr := updateGitignore(root, toUntrack, opts.DryRun)
-		if gerr != nil {
-			fmt.Fprintf(out, "  %s .gitignore: %v\n", p.yellow("!"), gerr)
-		}
-		if len(added) == 0 {
-			fmt.Fprintf(out, "  %s %s\n", p.dim("•"), p.dim(".gitignore already lists every affected file"))
-		}
-		for _, e := range added {
-			fmt.Fprintf(out, "  %s %s\n", p.green("+ gitignore"), e)
-		}
-
-		// 2. git rm --cached
-		for _, f := range toUntrack {
-			if res.GitRoot == "" {
-				fmt.Fprintf(out, "  %s %s %s\n", p.yellow("!"), f, p.dim("(not a git repository — skipped)"))
-				continue
-			}
-			tracked, err := gitcheck.IsTracked(root, f)
-			if err != nil {
-				return 2, err
-			}
-			if !tracked {
-				fmt.Fprintf(out, "  %s %s %s\n", p.dim("•"), f, p.dim("(already untracked)"))
-				continue
-			}
-			if opts.DryRun {
-				fmt.Fprintf(out, "  %s %s\n", p.yellow("+ git rm --cached"), f)
-				continue
-			}
-			if err := gitcheck.RmCached(root, f); err != nil {
-				fmt.Fprintf(out, "  %s git rm --cached %s: %v\n", p.red("!"), f, err)
-				failed = true
-				continue
-			}
-			fmt.Fprintf(out, "  %s %s\n", p.green("✓ untracked"), f)
+		toUntrack = slices.Compact(toUntrack)
+		ignoreFiles(opts, p, res.Root, toUntrack)
+		if failed, err = untrackFiles(opts, p, res, toUntrack); err != nil {
+			return 2, err
 		}
 	}
-
-	// 3. Rewrite recorded permissions that carry a secret into deny rules.
-	for _, f := range sortedFiles(res.Findings) {
-		notes, rerr := rewriteDeny(root, f, opts.DryRun)
-		if rerr != nil {
-			fmt.Fprintf(out, "  %s %s: %v\n", p.yellow("!"), f, rerr)
-			continue
-		}
-		for _, n := range notes {
-			fmt.Fprintf(out, "  %s %s  %s\n", p.green("~ redact"), f, p.dim(n))
-		}
-	}
+	redactPermissions(opts, p, res.Root, slices.Compact(withSecrets))
 
 	fmt.Fprintln(out)
-	fmt.Fprintf(out, "  %s\n\n", p.bold("Done. Review the diff, rotate any exposed credentials upstream, then commit."))
+	fmt.Fprintf(out, "  %s\n\n", p.Bold("Done. Review the diff, rotate any exposed credentials upstream, then commit."))
 	if failed {
 		return 2, nil
 	}
 	return 0, nil
 }
 
-func findingsWithKind(fs []scan.Finding, kind string) []string {
-	var out []string
-	for _, f := range fs {
-		if f.Kind == kind {
-			out = append(out, f.File)
-		}
+// ignoreFiles adds files to .gitignore and prints what it added.
+func ignoreFiles(opts Options, p ansi.Painter, root string, files []string) {
+	added, err := updateGitignore(root, files, opts.DryRun)
+	if err != nil {
+		fmt.Fprintf(opts.Out, "  %s .gitignore: %v\n", p.Yellow("!"), err)
 	}
-	return out
+	if len(added) == 0 {
+		fmt.Fprintf(opts.Out, "  %s %s\n", p.Dim("•"), p.Dim(".gitignore already lists every affected file"))
+	}
+	for _, e := range added {
+		fmt.Fprintf(opts.Out, "  %s %s\n", p.Green("+ gitignore"), e)
+	}
 }
 
-func sortedFiles(fs []scan.Finding) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, f := range fs {
-		if f.Kind == scan.KindTracked || f.InHistory || seen[f.File] {
+// untrackFiles runs `git rm --cached` on every file that is still tracked. It
+// reports whether git refused any of them.
+func untrackFiles(opts Options, p ansi.Painter, res *scan.Result, files []string) (failed bool, err error) {
+	for _, f := range files {
+		if res.GitRoot == "" {
+			fmt.Fprintf(opts.Out, "  %s %s %s\n", p.Yellow("!"), f, p.Dim("(not a git repository — skipped)"))
 			continue
 		}
-		seen[f.File] = true
-		out = append(out, f.File)
-	}
-	// simple insertion sort for determinism
-	for i := 1; i < len(out); i++ {
-		for j := i; j > 0 && out[j] < out[j-1]; j-- {
-			out[j], out[j-1] = out[j-1], out[j]
+		tracked, err := gitcheck.IsTracked(res.Root, f)
+		if err != nil {
+			return failed, err
 		}
+		if !tracked {
+			fmt.Fprintf(opts.Out, "  %s %s %s\n", p.Dim("•"), f, p.Dim("(already untracked)"))
+			continue
+		}
+		if opts.DryRun {
+			fmt.Fprintf(opts.Out, "  %s %s\n", p.Yellow("+ git rm --cached"), f)
+			continue
+		}
+		if err := gitcheck.RmCached(res.Root, f); err != nil {
+			fmt.Fprintf(opts.Out, "  %s git rm --cached %s: %v\n", p.Red("!"), f, err)
+			failed = true
+			continue
+		}
+		fmt.Fprintf(opts.Out, "  %s %s\n", p.Green("✓ untracked"), f)
 	}
-	return out
+	return failed, nil
 }
 
-func dedupe(in []string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, s := range in {
-		if seen[s] {
+// redactPermissions rewrites recorded permissions that carry a secret into deny rules.
+func redactPermissions(opts Options, p ansi.Painter, root string, files []string) {
+	for _, f := range files {
+		notes, err := rewriteDeny(root, f, opts.DryRun)
+		if err != nil {
+			fmt.Fprintf(opts.Out, "  %s %s: %v\n", p.Yellow("!"), f, err)
 			continue
 		}
-		seen[s] = true
-		out = append(out, s)
+		for _, n := range notes {
+			fmt.Fprintf(opts.Out, "  %s %s  %s\n", p.Green("~ redact"), f, p.Dim(n))
+		}
 	}
-	return out
 }
 
 // updateGitignore appends entries for files not already present and returns the

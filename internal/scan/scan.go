@@ -4,19 +4,19 @@ package scan
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"syscall"
 
-	"github.com/blagawuga/agentscan/internal/gitcheck"
 	"github.com/blagawuga/agentscan/internal/patterns"
 	"github.com/blagawuga/agentscan/internal/redact"
 )
@@ -61,6 +61,39 @@ type Result struct {
 
 // HasFindings reports whether anything of note was found.
 func (r *Result) HasFindings() bool { return len(r.Findings) > 0 }
+
+// Summary counts the findings of a scan by kind.
+type Summary struct {
+	Secrets     int `json:"secrets"`
+	ConnStrings int `json:"connection_strings"`
+	PrivateKeys int `json:"private_keys"`
+	Tracked     int `json:"tracked_in_git"`
+	Files       int `json:"files_with_findings"`
+}
+
+// Summary tallies the findings. A file that is only tracked does not count
+// towards Files.
+func (r *Result) Summary() Summary {
+	var s Summary
+	files := map[string]bool{}
+	for _, f := range r.Findings {
+		switch f.Kind {
+		case patterns.KindSecret:
+			s.Secrets++
+		case patterns.KindConnString:
+			s.ConnStrings++
+		case patterns.KindPrivateKey:
+			s.PrivateKeys++
+		case KindTracked:
+			s.Tracked++
+		}
+		if f.Kind != KindTracked {
+			files[f.File] = true
+		}
+	}
+	s.Files = len(files)
+	return s
+}
 
 // Match is one secret hit inside a string.
 type Match struct {
@@ -187,119 +220,6 @@ func RunWith(root string, opts Options) (*Result, error) {
 	return res, nil
 }
 
-// checkGit reports what git holds for the directory prefix below the root.
-// Outside a repository there is nothing to check, but inside one a git failure
-// must stop the scan: reporting "clean" without having looked is worse than
-// reporting nothing.
-func checkGit(res *Result, opts Options, prefix string, onDisk map[string]map[string]bool, seenRepos map[string]bool) error {
-	// Git does not see through a symlinked working directory on every platform.
-	dir, err := filepath.EvalSymlinks(filepath.Join(res.Root, filepath.FromSlash(prefix)))
-	if err != nil {
-		return err
-	}
-	if !gitcheck.InsideRepo(dir) {
-		return nil
-	}
-	gitRoot, err := gitcheck.RepoRoot(dir)
-	if err != nil {
-		return fmt.Errorf("cannot check git tracking: %w", err)
-	}
-	if prefix == "" {
-		res.GitRoot = gitRoot
-	}
-	common, shallow, err := gitcheck.Describe(dir)
-	if err != nil {
-		return fmt.Errorf("cannot check git tracking: %w", err)
-	}
-	// A linked worktree shares its history with a repository already searched.
-	searched := seenRepos[common]
-	seenRepos[common] = true
-	if shallow && !opts.NoHistory && !searched {
-		res.Skipped = append(res.Skipped, path.Join(prefix, "git history")+
-			" (shallow clone: fetch the full history, or pass --no-history)")
-	}
-
-	staged, err := gitcheck.Staged(dir, pathspecs())
-	if err != nil {
-		return fmt.Errorf("cannot check git tracking: %w", err)
-	}
-	var past gitcheck.Blobs
-	if opts.NoHistory || searched {
-		past, err = gitcheck.Head(dir)
-	} else {
-		past, err = gitcheck.History(dir, pathspecs())
-	}
-	if err != nil {
-		return fmt.Errorf("cannot check git history: %w", err)
-	}
-
-	// Every version of every target git holds, in the index or in commits.
-	versions := map[string][]string{}
-	var ids []string
-	for _, blobs := range []gitcheck.Blobs{staged, past} {
-		for inRepo, list := range blobs {
-			rel := path.Join(prefix, inRepo)
-			if IsTarget(rel) && !skipped(rel) && !excluded(rel, opts.Exclude) {
-				versions[rel] = append(versions[rel], list...)
-				ids = append(ids, list...)
-			}
-		}
-	}
-	if len(versions) == 0 {
-		return nil
-	}
-	contents, err := gitcheck.Contents(dir, ids)
-	if err != nil {
-		return fmt.Errorf("cannot read committed files: %w", err)
-	}
-
-	rels := make([]string, 0, len(versions))
-	for rel := range versions {
-		rels = append(rels, rel)
-	}
-	sort.Strings(rels)
-	for _, rel := range rels {
-		hasSecret, missing := false, false
-		seen := map[string]bool{}
-		for _, id := range versions[rel] {
-			data, ok := contents[id]
-			if !ok {
-				missing = true
-				continue
-			}
-			for _, f := range scanFile(rel, data) {
-				hasSecret = true
-				if onDisk[rel][f.secret] || seen[f.secret] {
-					continue
-				}
-				seen[f.secret] = true
-				f.InHistory = true
-				res.Findings = append(res.Findings, f)
-			}
-		}
-		if missing {
-			res.Skipped = append(res.Skipped, rel+" (some versions are not in this clone)")
-		}
-
-		// Most agent-config files are meant to be committed, so committing one
-		// is only a problem if it holds a secret. Local override files must
-		// never be committed at all.
-		var msg string
-		switch {
-		case IsLocalOnly(rel) && hasSecret:
-			msg = "tracked in git and contains a secret — rotate the key, then gitignore"
-		case IsLocalOnly(rel):
-			msg = "tracked in git — should be gitignored"
-		case hasSecret:
-			msg = "committed with a secret — rotate the key and replace it with an environment variable"
-		default:
-			continue
-		}
-		res.Findings = append(res.Findings, Finding{File: rel, Kind: KindTracked, Message: msg})
-	}
-	return nil
-}
-
 // scanFile returns the secrets in one file, with every one of them removed from
 // every line that is quoted back.
 func scanFile(rel string, data []byte) []Finding {
@@ -342,6 +262,19 @@ func isWorkingDir(key, val string) bool {
 	return (k == "PWD" || k == "OLDPWD") && strings.HasPrefix(val, "/")
 }
 
+func newFinding(rel string, line int, path, lineText string, m Match) Finding {
+	return Finding{
+		File:     rel,
+		Line:     line,
+		Kind:     m.Kind,
+		Pattern:  m.Name,
+		Path:     path,
+		Redacted: redact.Secret(m.Secret),
+		LineText: lineText,
+		secret:   m.Secret,
+	}
+}
+
 func scanJSON(rel string, data []byte) ([]Finding, error) {
 	var out []Finding
 	lines := splitLines(data)
@@ -358,22 +291,9 @@ func scanJSON(rel string, data []byte) ([]Finding, error) {
 		if len(ms) == 0 {
 			return
 		}
-		line := 1 + bytes.Count(data[:clamp(end, len(data))], nl)
-		raw := ""
-		if line-1 < len(lines) {
-			raw = lines[line-1]
-		}
+		line := 1 + bytes.Count(data[:end], []byte{'\n'})
 		for _, m := range ms {
-			out = append(out, Finding{
-				File:     rel,
-				Line:     line,
-				Kind:     m.Kind,
-				Pattern:  m.Name,
-				Path:     path,
-				Redacted: redact.Secret(m.Secret),
-				LineText: raw,
-				secret:   m.Secret,
-			})
+			out = append(out, newFinding(rel, line, path, lines[line-1], m))
 		}
 	})
 	if err != nil {
@@ -392,22 +312,11 @@ func scanLines(rel string, data []byte) []Finding {
 			table = strings.Trim(trimmed, "[]")
 		}
 		for _, m := range matchSecrets(raw, isProse(rel)) {
-			out = append(out, Finding{
-				File:     rel,
-				Line:     i + 1,
-				Kind:     m.Kind,
-				Pattern:  m.Name,
-				Path:     table,
-				Redacted: redact.Secret(m.Secret),
-				LineText: raw,
-				secret:   m.Secret,
-			})
+			out = append(out, newFinding(rel, i+1, table, raw, m))
 		}
 	}
 	return out
 }
-
-var nl = []byte{'\n'}
 
 func splitLines(data []byte) []string {
 	return strings.Split(string(data), "\n")
@@ -446,34 +355,19 @@ func jsonEscape(s string) string {
 	return string(b[1 : len(b)-1])
 }
 
-func kindRank(k string) int {
-	if k == KindTracked {
-		return 1
-	}
-	return 0
-}
-
+// sortFindings orders by file. Within a file, secrets come before the note that
+// the file is tracked.
 func sortFindings(fs []Finding) {
-	sort.SliceStable(fs, func(i, j int) bool {
-		if fs[i].File != fs[j].File {
-			return fs[i].File < fs[j].File
+	slices.SortStableFunc(fs, func(a, b Finding) int {
+		if byFile := strings.Compare(a.File, b.File); byFile != 0 {
+			return byFile
 		}
-		if kindRank(fs[i].Kind) != kindRank(fs[j].Kind) {
-			return kindRank(fs[i].Kind) < kindRank(fs[j].Kind)
+		if aTracked := a.Kind == KindTracked; aTracked != (b.Kind == KindTracked) {
+			if aTracked {
+				return 1
+			}
+			return -1
 		}
-		if fs[i].Line != fs[j].Line {
-			return fs[i].Line < fs[j].Line
-		}
-		return fs[i].Path < fs[j].Path
+		return cmp.Or(cmp.Compare(a.Line, b.Line), strings.Compare(a.Path, b.Path))
 	})
-}
-
-func clamp(v, max int) int {
-	if v < 0 {
-		return 0
-	}
-	if v > max {
-		return max
-	}
-	return v
 }

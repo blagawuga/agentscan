@@ -7,6 +7,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/blagawuga/agentscan/internal/ansi"
 	"github.com/blagawuga/agentscan/internal/scan"
 )
 
@@ -16,15 +17,6 @@ type Options struct {
 	JSON  bool
 }
 
-// Summary is the machine-readable tally.
-type Summary struct {
-	Secrets     int `json:"secrets"`
-	ConnStrings int `json:"connection_strings"`
-	PrivateKeys int `json:"private_keys"`
-	Tracked     int `json:"tracked_in_git"`
-	Files       int `json:"files_with_findings"`
-}
-
 // Document is the top-level JSON payload.
 type Document struct {
 	Tool     string         `json:"tool"`
@@ -32,25 +24,9 @@ type Document struct {
 	Root     string         `json:"root"`
 	Scanned  int            `json:"targets_scanned"`
 	Findings []scan.Finding `json:"findings"`
-	Summary  Summary        `json:"summary"`
+	Summary  scan.Summary   `json:"summary"`
 	Skipped  []string       `json:"skipped,omitempty"`
 }
-
-type painter struct{ on bool }
-
-func (p painter) c(code, s string) string {
-	if !p.on {
-		return s
-	}
-	return code + s + "\x1b[0m"
-}
-
-func (p painter) red(s string) string    { return p.c("\x1b[31m", s) }
-func (p painter) yellow(s string) string { return p.c("\x1b[33m", s) }
-func (p painter) green(s string) string  { return p.c("\x1b[32m", s) }
-func (p painter) cyan(s string) string   { return p.c("\x1b[36m", s) }
-func (p painter) bold(s string) string   { return p.c("\x1b[1m", s) }
-func (p painter) dim(s string) string    { return p.c("\x1b[2m", s) }
 
 // Render writes the result to w.
 func Render(w io.Writer, version string, res *scan.Result, opts Options) {
@@ -61,28 +37,6 @@ func Render(w io.Writer, version string, res *scan.Result, opts Options) {
 	renderHuman(w, version, res, opts)
 }
 
-func summarize(res *scan.Result) Summary {
-	var s Summary
-	files := map[string]bool{}
-	for _, f := range res.Findings {
-		switch f.Kind {
-		case "secret":
-			s.Secrets++
-		case "connstring":
-			s.ConnStrings++
-		case "private_key":
-			s.PrivateKeys++
-		case scan.KindTracked:
-			s.Tracked++
-		}
-		if f.Kind != scan.KindTracked {
-			files[f.File] = true
-		}
-	}
-	s.Files = len(files)
-	return s
-}
-
 func renderJSON(w io.Writer, version string, res *scan.Result) {
 	doc := Document{
 		Tool:     "agentscan",
@@ -90,11 +44,8 @@ func renderJSON(w io.Writer, version string, res *scan.Result) {
 		Root:     res.Root,
 		Scanned:  res.Scanned,
 		Findings: res.Findings,
-		Summary:  summarize(res),
+		Summary:  res.Summary(),
 		Skipped:  res.Skipped,
-	}
-	if doc.Findings == nil {
-		doc.Findings = []scan.Finding{}
 	}
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")
@@ -102,24 +53,24 @@ func renderJSON(w io.Writer, version string, res *scan.Result) {
 }
 
 func renderHuman(w io.Writer, version string, res *scan.Result, opts Options) {
-	p := painter{opts.Color}
-	sum := summarize(res)
+	p := ansi.Painter{On: opts.Color}
+	sum := res.Summary()
 
-	fmt.Fprintf(w, "\n %s %s\n", p.bold(p.cyan("agentscan v"+version)), p.dim("— AI agent config scanner"))
+	fmt.Fprintf(w, "\n %s %s\n", p.Bold(p.Cyan("agentscan v"+version)), p.Dim("— AI agent config scanner"))
 	fmt.Fprintf(w, " %s %s   %s %d\n\n",
-		p.dim("repo:"), res.Root,
-		p.dim("scanned:"), res.Scanned)
+		p.Dim("repo:"), res.Root,
+		p.Dim("scanned:"), res.Scanned)
 	for _, s := range res.Skipped {
-		fmt.Fprintf(w, "  %s %s\n", p.yellow("! not read:"), s)
+		fmt.Fprintf(w, "  %s %s\n", p.Yellow("! not read:"), s)
 	}
 
 	if len(res.Findings) == 0 && len(res.Skipped) > 0 {
-		fmt.Fprintf(w, "  %s\n\n", p.red("✖ Not clean: nothing found in what was read, but not everything was checked."))
+		fmt.Fprintf(w, "  %s\n\n", p.Red("✖ Not clean: nothing found in what was read, but not everything was checked."))
 		return
 	}
 
 	if len(res.Findings) == 0 {
-		fmt.Fprintf(w, "  %s %s\n\n", p.green("✔"), p.green("No leaked secrets or unsafe git tracking found."))
+		fmt.Fprintf(w, "  %s %s\n\n", p.Green("✔"), p.Green("No leaked secrets or unsafe git tracking found."))
 		return
 	}
 
@@ -127,10 +78,10 @@ func renderHuman(w io.Writer, version string, res *scan.Result, opts Options) {
 		if gi > 0 {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintf(w, "  %s\n", p.bold(g.file))
+		fmt.Fprintf(w, "  %s\n", p.Bold(g.file))
 		for _, f := range g.findings {
 			if f.Kind == scan.KindTracked {
-				fmt.Fprintf(w, "    %s  %s\n", p.yellow("⚑ tracked"), p.dim(f.Message))
+				fmt.Fprintf(w, "    %s  %s\n", p.Yellow("⚑ tracked"), p.Dim(f.Message))
 				continue
 			}
 			loc := ""
@@ -142,22 +93,21 @@ func renderHuman(w io.Writer, version string, res *scan.Result, opts Options) {
 				path = strings.TrimSpace(path + " (only in git)")
 			}
 			fmt.Fprintf(w, "    %s  %s %s\n",
-				p.dim(fmt.Sprintf("%-5s", loc)),
-				p.red(fmt.Sprintf("%-32s", f.Pattern)),
-				p.dim(path))
-			fmt.Fprintf(w, "           %s %s\n", p.red("↳"), p.red(f.Redacted))
+				p.Dim(fmt.Sprintf("%-5s", loc)),
+				p.Red(fmt.Sprintf("%-32s", f.Pattern)),
+				p.Dim(path))
+			fmt.Fprintf(w, "           %s %s\n", p.Red("↳"), p.Red(f.Redacted))
 			if f.LineText != "" {
-				fmt.Fprintf(w, "           %s\n", p.dim("› "+strings.TrimSpace(f.LineText)))
+				fmt.Fprintf(w, "           %s\n", p.Dim("› "+strings.TrimSpace(f.LineText)))
 			}
 		}
 	}
 
 	fmt.Fprintln(w)
-	fmt.Fprintf(w, "  %s\n", p.dim(strings.Repeat("─", 62)))
-	fmt.Fprintf(w, "  %s  %s\n", p.bold("Summary"),
-		fmt.Sprintf("%d secret(s) · %d connection string(s) · %d private key(s) · %d tracked file(s)",
-			sum.Secrets, sum.ConnStrings, sum.PrivateKeys, sum.Tracked))
-	fmt.Fprintf(w, "  %s\n\n", p.red(fmt.Sprintf("✖ %d finding(s) — run `agentscan fix` to remediate (exit 1)", len(res.Findings))))
+	fmt.Fprintf(w, "  %s\n", p.Dim(strings.Repeat("─", 62)))
+	fmt.Fprintf(w, "  %s  %d secret(s) · %d connection string(s) · %d private key(s) · %d tracked file(s)\n",
+		p.Bold("Summary"), sum.Secrets, sum.ConnStrings, sum.PrivateKeys, sum.Tracked)
+	fmt.Fprintf(w, "  %s\n\n", p.Red(fmt.Sprintf("✖ %d finding(s) — run `agentscan fix` to remediate (exit 1)", len(res.Findings))))
 }
 
 type fileGroup struct {
